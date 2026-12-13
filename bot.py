@@ -7,6 +7,10 @@ from discord import app_commands
 
 PASTA_SERVIDOR = "/app/servidor"
 SESSAO_TMUX = "minecraft"
+SESSAO_PLAYIT = "playit"
+# COMANDO_PLAYIT = "proot-distro login ubuntu -- playit"
+COMANDO_PLAYIT = "playit"
+
 
 def log(mensagem: str, tipo: str = "INFO"):
     agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
@@ -39,6 +43,34 @@ def servidor_pronto_para_entrar(porta: int = 25565) -> bool:
         s.settimeout(1.0)
         return s.connect_ex(("127.0.0.1", porta)) == 0
 
+def playit_ativo() -> bool:
+    resultado = subprocess.run(
+        ["pgrep", "-f", "playit"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL
+    )
+    return resultado.returncode == 0
+
+async def iniciar_playit() -> tuple[bool, str]:
+    if playit_ativo():
+        return True, ""
+
+    log(f"Playit nao detectado. Abrindo sessao tmux '{SESSAO_PLAYIT}'...")
+    res_playit = subprocess.run(
+        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, COMANDO_PLAYIT],
+        capture_output=True,
+        text=True
+    )
+    await asyncio.sleep(2)
+
+    if res_playit.returncode != 0 or not playit_ativo():
+        erro_playit = res_playit.stderr.strip() or "O processo do Playit fechou logo apos iniciar."
+        log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
+        return False, erro_playit
+
+    log("Playit iniciado com sucesso.")
+    return True, ""
+
 @bot.event
 async def on_ready():
     log(f"Bot conectado com sucesso como {bot.user}!")
@@ -48,19 +80,36 @@ async def saudacao(interaction: discord.Interaction):
     log(f"Comando /saudacao executado por {interaction.user}")
     await interaction.response.send_message("Oi! Eu sou o filho da iBuul =D")
 
-@bot.tree.command(name="iniciar", description="Inicia o servidor e avisa quando estiver pronto")
+@bot.tree.command(name="iniciar", description="Inicia o servidor (ou religa o Playit) e avisa quando estiver pronto")
 async def iniciar(interaction: discord.Interaction):
     log(f"Comando /iniciar solicitado por {interaction.user}")
 
+    # Caso o Minecraft já esteja aberto ou carregando
     if processo_java_ativo():
-        log("Tentativa de inicio ignorada: processo Java ja esta ativo.")
-        await interaction.response.send_message("O servidor já está rodando ou carregando!")
+        if not playit_ativo():
+            log("Minecraft ja esta rodando, mas Playit estava parado. Iniciando apenas o Playit...")
+            await interaction.response.send_message("O servidor do Minecraft já tá rodando, mas vi que o **Playit tava parado**. Vou ligar o túnel agora pra vocês conseguirem entrar!")
+
+            sucesso, _ = await iniciar_playit()
+            if sucesso:
+                await interaction.followup.send("Prontinho! O **Playit tá ONLINE** agora, já podem entrar no servidor =D!")
+            else:
+                await interaction.followup.send("Tentei ligar o Playit mas não deu certo =(. Pede pro Frank olhar os logs.")
+            return
+
+        log("Tentativa de inicio ignorada: Minecraft e Playit ja estao ativos.")
+        await interaction.response.send_message("O servidor e o Playit já estão rodando! Pode entrar lá =D")
         return
 
-    # 1. Envia a mensagem imediata no chat (substitui o defer)
+    # Fluxo normal: ambos estão parados
     await interaction.response.send_message("Iniciando o servidor do Minecraft... Espera um pouquim ai que eu te aviso quando der certo.")
-    log(f"Abrindo sessao tmux '{SESSAO_TMUX}' na pasta '{PASTA_SERVIDOR}'...")
 
+    sucesso_playit, _ = await iniciar_playit()
+    if not sucesso_playit:
+        await interaction.followup.send("Não consegui ligar o túnel do Playit pro pessoal de fora entrar =(. Pede pro Frank olhar os logs.")
+        return
+
+    log(f"Abrindo sessao tmux '{SESSAO_TMUX}' na pasta '{PASTA_SERVIDOR}'...")
     resultado = subprocess.run(
         ["tmux", "new-session", "-d", "-s", SESSAO_TMUX, "-c", PASTA_SERVIDOR, "./start.sh"],
         capture_output=True,
@@ -86,24 +135,31 @@ async def iniciar(interaction: discord.Interaction):
 
         if servidor_pronto_para_entrar():
             log(f"Servidor pronto e aceitando conexoes (levou ~{segundo + 2}s).")
-            # 2. Envia uma segunda mensagem no chat quando a porta abrir
-            await interaction.followup.send(f"Servidor **ONLINE** e pronto para jogar, diverta-se =D! (Iniciado em ~{segundo + 2}s)")
+            await interaction.followup.send(f"Servidor **ONLINE** e pronto para jogar, divirta-se =D! (Iniciado em ~{segundo + 2}s)")
             return
 
         await asyncio.sleep(intervalo)
 
     log("Timeout: o servidor demorou mais de 120s para abrir a porta.", "ERRO")
-    await interaction.followup.send("O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ve se deu certo.")
+    await interaction.followup.send("O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ver se deu certo.")
 
-@bot.tree.command(name="status", description="Verifica se o servidor do Minecraft está online")
+@bot.tree.command(name="status", description="Verifica se o servidor do Minecraft e o Playit estão online")
 async def status(interaction: discord.Interaction):
     log(f"Comando /status solicitado por {interaction.user}")
 
-    if servidor_pronto_para_entrar():
-        await interaction.response.send_message("O servidor está **ONLINE** e pronto para entrar!")
-    elif processo_java_ativo():
-        await interaction.response.send_message("O servidor está **CARREGANDO**... Espera um poquim ai man.")
+    mc_pronto = servidor_pronto_para_entrar()
+    mc_processo = processo_java_ativo()
+    tunnel_on = playit_ativo()
+
+    if mc_pronto and tunnel_on:
+        await interaction.response.send_message("O servidor está **ONLINE** e o túnel do Playit também! Já dá pra entrar e jogar =D")
+    elif mc_pronto and not tunnel_on:
+        await interaction.response.send_message("O servidor do Minecraft está **ONLINE**, mas o **Playit está OFF**, então não dá pra acessar externamente =(. Usa `/iniciar` que eu ligo o Playit pra você!")
+    elif mc_processo:
+        estado_playit = "online" if tunnel_on else "offline"
+        await interaction.response.send_message(f"O servidor ainda está **CARREGANDO**... (O Playit tá {estado_playit} no momento). Espera só mais um pouquim!")
     else:
-        await interaction.response.send_message("O servidor está **OFFLINE**.")
+        estado_playit = "online" if tunnel_on else "offline"
+        await interaction.response.send_message(f"O servidor está **OFFLINE** (Playit {estado_playit}). Usa `/iniciar` quando quiser abrir!")
 
 bot.run("token")
