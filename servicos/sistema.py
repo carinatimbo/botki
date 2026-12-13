@@ -32,8 +32,9 @@ def servidor_pronto_para_entrar(porta: int = 25565) -> bool:
 
 
 def playit_ativo() -> bool:
+    # Verifica se a sessão tmux 'playit' está viva (no Termux, o proot-distro encerra a sessão se o playit fechar)
     resultado = subprocess.run(
-        ["pgrep", "-f", "playit"],
+        ["tmux", "has-session", "-t", SESSAO_PLAYIT],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -50,12 +51,18 @@ async def iniciar_playit() -> tuple[bool, str]:
         capture_output=True,
         text=True,
     )
-    await asyncio.sleep(2)
 
-    if res_playit.returncode != 0 or not playit_ativo():
-        erro_playit = res_playit.stderr.strip() or "O processo do Playit fechou logo apos iniciar."
+    if res_playit.returncode != 0:
+        erro_playit = res_playit.stderr.strip() or "Erro ao criar sessao tmux do Playit."
         log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
         return False, erro_playit
+
+    # Aguarda até 6 segundos para o proot-distro carregar o Ubuntu e estabilizar o Playit
+    for _ in range(3):
+        await asyncio.sleep(2)
+        if not playit_ativo():
+            log("A sessao tmux do Playit encerrou logo apos iniciar.", "ERRO")
+            return False, "A sessao do Playit fechou sozinha."
 
     log("Playit iniciado com sucesso.")
     return True, ""
