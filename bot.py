@@ -13,6 +13,7 @@ load_dotenv()
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 PASTA_SERVIDOR = os.getenv("PASTA_SERVIDOR", "/app/servidor")
 COMANDO_PLAYIT = os.getenv("COMANDO_PLAYIT", "playit")
+CARGO_ADMIN_ID = int(os.getenv("CARGO_ADMIN_ID", "0"))
 
 SESSAO_TMUX = "minecraft"
 SESSAO_PLAYIT = "playit"
@@ -148,6 +149,58 @@ async def iniciar(interaction: discord.Interaction):
     log("Timeout: o servidor demorou mais de 120s para abrir a porta.", "ERRO")
     await interaction.followup.send("O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ver se deu certo.")
 
+@bot.tree.command(name="parar", description="Desliga o servidor do Minecraft")
+@app_commands.default_permissions(manage_guild=True) # Por padrão no Discord, já restringe a moderadores/admins
+@app_commands.checks.has_role(CARGO_ADMIN_ID) # Valida o cargo exato no código
+async def parar(interaction: discord.Interaction):
+    log(f"Comando /parar solicitado por {interaction.user}")
+
+    if not processo_java_ativo():
+        log("Tentativa de parada ignorada: servidor ja esta offline.")
+        await interaction.response.send_message("O servidor já tá desligado!")
+        return
+
+    await interaction.response.send_message("Salvando o mundo e desligando o servidor... Espera um pouquim pra garantir que fechou direitinho.")
+    log(f"Enviando comando 'stop' para a sessao tmux '{SESSAO_TMUX}'...")
+
+    # Envia 'stop' + Enter para o console do Paper dentro do tmux
+    resultado = subprocess.run(
+        ["tmux", "send-keys", "-t", SESSAO_TMUX, "stop", "Enter"],
+        capture_output=True,
+        text=True
+    )
+
+    if resultado.returncode != 0:
+        erro_detalhe = resultado.stderr.strip() or "Nao foi possivel enviar 'stop' para a sessao tmux."
+        log(f"Falha ao enviar 'stop' no tmux: {erro_detalhe}", "ERRO")
+        await interaction.followup.send("Não consegui mandar o comando de desligar pro console =(. Pede pro Frank olhar os logs.")
+        return
+
+    # Aguarda até 60 segundos para o Paper salvar os chunks e encerrar o processo Java
+    for segundo in range(0, 60, 2):
+        await asyncio.sleep(2)
+        if not processo_java_ativo():
+            log(f"Servidor encerrado com seguranca (levou ~{segundo + 2}s).")
+            await interaction.followup.send("Servidor **OFFLINE**! Mundo salvo e tudo desligado com segurança =D")
+            return
+
+    log("Timeout: o processo Java ainda nao encerrou apos 60s do comando 'stop'.", "ERRO")
+    await interaction.followup.send("Mandei o comando pra desligar, mas ele tá demorando mais que o normal pra fechar. Dá uma olhada com `/status` daqui a pouco.")
+
+# Tratador global para quando alguém sem o cargo tentar usar um comando restrito
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.MissingRole):
+        log(f"Acesso negado para {interaction.user} no comando /{interaction.command.name} (cargo ausente).", "ERRO")
+        await interaction.response.send_message(
+            f"Opa! Só quem tem é ADM pode usar esse comando.",
+            ephemeral=True
+        )
+    else:
+        log(f"Erro inesperado no comando /{interaction.command.name}: {error}", "ERRO")
+        if not interaction.response.is_done():
+            await interaction.response.send_message("Deu algum erro estranho aqui =(. Pede pro Frank olhar os logs.", ephemeral=True)
+
 @bot.tree.command(name="status", description="Verifica se o servidor do Minecraft e o Playit estão online")
 async def status(interaction: discord.Interaction):
     log(f"Comando /status solicitado por {interaction.user}")
@@ -167,6 +220,10 @@ async def status(interaction: discord.Interaction):
         estado_playit = "online" if tunnel_on else "offline"
         await interaction.response.send_message(f"O servidor está **OFFLINE** (Playit {estado_playit}). Usa `/iniciar` quando quiser abrir!")
 
+@bot.tree.command(name="bombot", description="Agradeça o bot pelos serviços dele!")
+async def bombot(interaction: discord.Interaction):
+    log(f"Comando /bombot executado por {interaction.user}")
+    await interaction.response.send_message("OOwnti, obrigada! Eu sempre faço meu melhor =D")
 
 if __name__ == "__main__":
     if not DISCORD_TOKEN:
