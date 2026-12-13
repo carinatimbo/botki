@@ -6,6 +6,11 @@ from datetime import datetime
 from dotenv import load_dotenv
 import discord
 from discord import app_commands
+import json
+import uuid
+import hashlib
+import urllib.request
+import urllib.error
 
 # Carrega as variáveis do arquivo .env para o ambiente do sistema
 load_dotenv()
@@ -35,6 +40,16 @@ class BotKi(discord.Client):
         log("Comandos slash sincronizados com sucesso.")
 
 bot = BotKi()
+
+def servidor_online_mode() -> bool:
+    props_path = os.path.join(PASTA_SERVIDOR, "server.properties")
+    if not os.path.exists(props_path):
+        return True
+    with open(props_path, "r", encoding="utf-8") as f:
+        for linha in f:
+            if linha.strip().startswith("online-mode="):
+                return linha.strip().split("=", 1)[1].lower() == "true"
+    return True
 
 def processo_java_ativo() -> bool:
     resultado = subprocess.run(
@@ -77,6 +92,26 @@ async def iniciar_playit() -> tuple[bool, str]:
     log("Playit iniciado com sucesso.")
     return True, ""
 
+def gerar_uuid_offline(nick: str) -> str:
+    # Padrão oficial do Minecraft para OfflinePlayer:<nick> (UUID v3)
+    hash_md5 = hashlib.md5(f"OfflinePlayer:{nick}".encode("utf-8")).digest()
+    byte_array = bytearray(hash_md5)
+    byte_array[6] = (byte_array[6] & 0x0F) | 0x30
+    byte_array[8] = (byte_array[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(byte_array)))
+
+def buscar_uuid_mojang(nick: str) -> str | None:
+    url = f"https://api.mojang.com/users/profiles/minecraft/{nick}"
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            if resp.status == 200:
+                dados = json.loads(resp.read().decode("utf-8"))
+                raw = dados["id"]
+                return str(uuid.UUID(hex=raw))
+    except Exception:
+        return None
+    return None
+
 @bot.event
 async def on_ready():
     log(f"Bot conectado com sucesso como {bot.user}!")
@@ -85,6 +120,11 @@ async def on_ready():
 async def saudacao(interaction: discord.Interaction):
     log(f"Comando /saudacao executado por {interaction.user}")
     await interaction.response.send_message("Oi! Eu sou o filho da iBuul =D")
+
+@bot.tree.command(name="bombot", description="Agradeça o bot pelos serviços dele!")
+async def bombot(interaction: discord.Interaction):
+    log(f"Comando /bombot executado por {interaction.user}")
+    await interaction.response.send_message("OOwnti, obrigada! Eu sempre faço meu melhor =D")
 
 @bot.tree.command(name="iniciar", description="Inicia o servidor (ou religa o Playit) e avisa quando estiver pronto")
 async def iniciar(interaction: discord.Interaction):
@@ -220,10 +260,190 @@ async def status(interaction: discord.Interaction):
         estado_playit = "online" if tunnel_on else "offline"
         await interaction.response.send_message(f"O servidor está **OFFLINE** (Playit {estado_playit}). Usa `/iniciar` quando quiser abrir!")
 
-@bot.tree.command(name="bombot", description="Agradeça o bot pelos serviços dele!")
-async def bombot(interaction: discord.Interaction):
-    log(f"Comando /bombot executado por {interaction.user}")
-    await interaction.response.send_message("OOwnti, obrigada! Eu sempre faço meu melhor =D")
+@bot.tree.command(name="whitelist", description="Lista todos os jogadores que estão na whitelist")
+# Descomente as duas linhas abaixo se quiser restringir apenas para o cargo Admin:
+# @app_commands.default_permissions(manage_guild=True)
+# @app_commands.checks.has_role(CARGO_ADMIN_ID)
+async def listar_whitelist(interaction: discord.Interaction):
+    log(f"Comando /whitelist solicitado por {interaction.user}")
+    caminho_whitelist = os.path.join(PASTA_SERVIDOR, "whitelist.json")
+
+    try:
+        if not os.path.exists(caminho_whitelist):
+            log("Arquivo whitelist.json nao encontrado ao listar.")
+            await interaction.response.send_message("Ainda não tem ninguém na whitelist (nem criaram o arquivo =P)!")
+            return
+
+        with open(caminho_whitelist, "r", encoding="utf-8") as f:
+            whitelist = json.load(f)
+
+        # Extrai apenas os nicks válidos e ordena em ordem alfabética
+        nicks = sorted(
+            [item["name"] for item in whitelist if item.get("name")],
+            key=str.lower
+        )
+
+        if not nicks:
+            await interaction.response.send_message("Num tem ninguem nessa lista naum =P")
+            return
+
+        # Evita erro de formatação no Discord caso algum nick tenha underline (ex: _Player_)
+        lista_formatada = "\n".join(f"• `{nick}`" for nick in nicks)
+        total = len(nicks)
+
+        # Garante que a mensagem não estoure o limite de 2000 caracteres do Discord
+        mensagem = f"**Galera que pode entrar ({total}):**\n{lista_formatada}"
+        if len(mensagem) > 1950:
+            mensagem = mensagem[:1950] + "\n... *(lista truncada)*"
+
+        await interaction.response.send_message(mensagem)
+
+    except Exception as e:
+        log(f"Erro ao ler whitelist.json: {e}", "ERRO")
+        await interaction.response.send_message("Deu ruim na hora de ler a whitelist =(. Pede pro Frank olhar os logs.")
+
+@bot.tree.command(name="add", description="Adiciona um jogador na whitelist do servidor")
+@app_commands.describe(nick="Nick exato do jogador no Minecraft")
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.checks.has_role(CARGO_ADMIN_ID)
+async def add(interaction: discord.Interaction, nick: str):
+    nick = nick.strip()
+    log(f"Comando /add '{nick}' solicitado por {interaction.user}")
+
+    # Validação básica de caracteres para evitar injeção de comandos no tmux
+    if not nick.replace("_", "").replace(".", "").isalnum() or len(nick) > 16:
+        await interaction.response.send_message(
+            "Esse nick parece inválido! Usa só letras, números, `_` (ou `.` pro Bedrock) com até 16 caracteres.",
+            ephemeral=True
+        )
+        return
+
+    # 1. Se o servidor estiver ONLINE, manda direto pelo console do tmux
+    if processo_java_ativo():
+        log(f"Servidor ativo: enviando 'whitelist add {nick}' pelo tmux...")
+        resultado = subprocess.run(
+            ["tmux", "send-keys", "-t", SESSAO_TMUX, f"whitelist add {nick}", "Enter"],
+            capture_output=True,
+            text=True
+        )
+
+        if resultado.returncode != 0:
+            log(f"Falha ao enviar whitelist add no tmux: {resultado.stderr}", "ERRO")
+            await interaction.response.send_message("Não consegui mandar o comando pro console do servidor =(. Pede pro Frank olhar os logs.")
+            return
+
+        log(f"Comando whitelist add {nick} enviado com sucesso.")
+        await interaction.response.send_message(f"Mandei adicionar **{nick}** na whitelist direto no console do servidor! Já pode tentar entrar =D")
+        return
+
+    # 2. Se o servidor estiver OFFLINE, edita o whitelist.json direto na pasta
+    await interaction.response.defer()
+    caminho_whitelist = os.path.join(PASTA_SERVIDOR, "whitelist.json")
+
+    try:
+        if os.path.exists(caminho_whitelist):
+            with open(caminho_whitelist, "r", encoding="utf-8") as f:
+                whitelist = json.load(f)
+        else:
+            whitelist = []
+
+        # Verifica se o nick já existe (ignorando maiúsculas/minúsculas)
+        if any(item.get("name", "").lower() == nick.lower() for item in whitelist):
+            log(f"Jogador '{nick}' ja estava no whitelist.json.")
+            await interaction.followup.send(f"O jogador **{nick}** já tá na whitelist!")
+            return
+
+        # Define o UUID conforme o online-mode do server.properties
+        if servidor_online_mode():
+            player_uuid = buscar_uuid_mojang(nick)
+            if not player_uuid:
+                log(f"Nick '{nick}' nao encontrado na API da Mojang (online-mode=true).", "ERRO")
+                await interaction.followup.send(f"Não achei nenhuma conta original da Mojang com o nick **{nick}** =(. Confere se digitou certinho!")
+                return
+        else:
+            player_uuid = gerar_uuid_offline(nick)
+
+        whitelist.append({
+            "uuid": player_uuid,
+            "name": nick
+        })
+
+        with open(caminho_whitelist, "w", encoding="utf-8") as f:
+            json.dump(whitelist, f, indent=2, ensure_ascii=False)
+
+        log(f"Jogador '{nick}' ({player_uuid}) adicionado ao whitelist.json com sucesso.")
+        await interaction.followup.send(f"Prontinho! Adicionei **{nick}** na whitelist. Assim que o servidor ligar, já pode entrar =D")
+
+    except Exception as e:
+        log(f"Erro ao manipular whitelist.json: {e}", "ERRO")
+        await interaction.followup.send("Deu ruim na hora de salvar o arquivo da whitelist =(. Pede pro Frank olhar os logs.")
+
+@bot.tree.command(name="remover", description="Remove um jogador da whitelist do servidor")
+@app_commands.describe(nick="Nick exato do jogador no Minecraft")
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.checks.has_role(CARGO_ADMIN_ID)
+async def remover(interaction: discord.Interaction, nick: str):
+    nick = nick.strip()
+    log(f"Comando /remover '{nick}' solicitado por {interaction.user}")
+
+    # Validação de segurança contra injeção de comandos no tmux
+    if not nick.replace("_", "").replace(".", "").isalnum() or len(nick) > 16:
+        await interaction.response.send_message(
+            "Esse nick parece inválido! Usa só letras, números, `_` (ou `.` pro Bedrock) com até 16 caracteres.",
+            ephemeral=True
+        )
+        return
+
+    # 1. Se o servidor estiver ONLINE, manda direto pelo console do tmux
+    if processo_java_ativo():
+        log(f"Servidor ativo: enviando 'whitelist remove {nick}' pelo tmux...")
+        resultado = subprocess.run(
+            ["tmux", "send-keys", "-t", SESSAO_TMUX, f"whitelist remove {nick}", "Enter"],
+            capture_output=True,
+            text=True
+        )
+
+        if resultado.returncode != 0:
+            log(f"Falha ao enviar whitelist remove no tmux: {resultado.stderr}", "ERRO")
+            await interaction.response.send_message("Não consegui mandar o comando pro console do servidor =(. Pede pro Frank olhar os logs.")
+            return
+
+        log(f"Comando whitelist remove {nick} enviado com sucesso.")
+        await interaction.response.send_message(f"Mandei remover **{nick}** da whitelist direto no console do servidor!")
+        return
+
+    # 2. Se o servidor estiver OFFLINE, remove direto do whitelist.json
+    await interaction.response.defer()
+    caminho_whitelist = os.path.join(PASTA_SERVIDOR, "whitelist.json")
+
+    try:
+        if not os.path.exists(caminho_whitelist):
+            log("Arquivo whitelist.json nao encontrado ao tentar remover jogador.")
+            await interaction.followup.send("O arquivo da whitelist nem existe ainda, então não tem ninguém lá pra remover!")
+            return
+
+        with open(caminho_whitelist, "r", encoding="utf-8") as f:
+            whitelist = json.load(f)
+
+        nova_whitelist = [
+            item for item in whitelist
+            if item.get("name", "").lower() != nick.lower()
+        ]
+
+        if len(nova_whitelist) == len(whitelist):
+            log(f"Jogador '{nick}' nao encontrado no whitelist.json.")
+            await interaction.followup.send(f"O jogador **{nick}** nem tava na whitelist!")
+            return
+
+        with open(caminho_whitelist, "w", encoding="utf-8") as f:
+            json.dump(nova_whitelist, f, indent=2, ensure_ascii=False)
+
+        log(f"Jogador '{nick}' removido do whitelist.json com sucesso.")
+        await interaction.followup.send(f"Prontinho! Tirei **{nick}** da whitelist.")
+
+    except Exception as e:
+        log(f"Erro ao remover jogador do whitelist.json: {e}", "ERRO")
+        await interaction.followup.send("Deu ruim na hora de salvar o arquivo da whitelist =(. Pede pro Frank olhar os logs.")
 
 if __name__ == "__main__":
     if not DISCORD_TOKEN:
