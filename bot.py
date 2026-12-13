@@ -488,6 +488,34 @@ async def kick(interaction: discord.Interaction, nick: str, motivo: str = "Expul
     log(f"Comando '{comando_mc}' enviado com sucesso.")
     await interaction.response.send_message(f"Mandei kickar **{nick}** do servidor! (Motivo: *{motivo_limpo}*)")
 
+@bot.tree.command(name="help", description="Mostra todos os comandos que eu sei fazer")
+async def help_cmd(interaction: discord.Interaction):
+    log(f"Comando /help solicitado por {interaction.user}")
+
+    comandos_gerais = []
+    comandos_adm = []
+
+    for cmd in sorted(bot.tree.get_commands(), key=lambda c: c.name):
+        # Detecta automaticamente se o comando tem trava de permissão/cargo
+        eh_adm = bool(cmd.checks) or (cmd.default_permissions is not None)
+        linha = f"• **`/{cmd.name}`** — {cmd.description}"
+
+        if eh_adm:
+            comandos_adm.append(linha)
+        else:
+            comandos_gerais.append(linha)
+
+    texto_gerais = "\n".join(comandos_gerais) or "Nenhum comando geral por aqui."
+    texto_adm = "\n".join(comandos_adm) or "Nenhum comando restrito."
+
+    mensagem = (
+        "Opa! Aqui tá tudo que eu sei fazer por aqui =D\n\n"
+        f"**Comandos pra galera toda:**\n{texto_gerais}\n\n"
+        f"**Comandos só pra ADM (quem manda na bagaça):**\n{texto_adm}"
+    )
+
+    await interaction.response.send_message(mensagem)
+
 if __name__ == "__main__":
     if not DISCORD_TOKEN:
         log("Variavel DISCORD_TOKEN nao encontrada! Verifique seu arquivo .env.", "ERRO")
