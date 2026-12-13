@@ -1,0 +1,87 @@
+import os
+import asyncio
+import socket
+import subprocess
+from config import PASTA_SERVIDOR, COMANDO_PLAYIT, SESSAO_TMUX, SESSAO_PLAYIT, log
+
+
+def servidor_online_mode() -> bool:
+    props_path = os.path.join(PASTA_SERVIDOR, "server.properties")
+    if not os.path.exists(props_path):
+        return True
+    with open(props_path, "r", encoding="utf-8") as f:
+        for linha in f:
+            if linha.strip().startswith("online-mode="):
+                return linha.strip().split("=", 1)[1].lower() == "true"
+    return True
+
+
+def processo_java_ativo() -> bool:
+    resultado = subprocess.run(
+        ["pgrep", "-f", "paper.jar"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return resultado.returncode == 0
+
+
+def servidor_pronto_para_entrar(porta: int = 25565) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1.0)
+        return s.connect_ex(("127.0.0.1", porta)) == 0
+
+
+def playit_ativo() -> bool:
+    resultado = subprocess.run(
+        ["pgrep", "-f", "playit"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return resultado.returncode == 0
+
+
+async def iniciar_playit() -> tuple[bool, str]:
+    if playit_ativo():
+        return True, ""
+
+    log(f"Playit nao detectado. Abrindo sessao tmux '{SESSAO_PLAYIT}'...")
+    res_playit = subprocess.run(
+        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, COMANDO_PLAYIT],
+        capture_output=True,
+        text=True,
+    )
+    await asyncio.sleep(2)
+
+    if res_playit.returncode != 0 or not playit_ativo():
+        erro_playit = res_playit.stderr.strip() or "O processo do Playit fechou logo apos iniciar."
+        log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
+        return False, erro_playit
+
+    log("Playit iniciado com sucesso.")
+    return True, ""
+
+
+def iniciar_sessao_minecraft() -> tuple[bool, str]:
+    log(f"Abrindo sessao tmux '{SESSAO_TMUX}' na pasta '{PASTA_SERVIDOR}'...")
+    resultado = subprocess.run(
+        ["tmux", "new-session", "-d", "-s", SESSAO_TMUX, "-c", PASTA_SERVIDOR, "./start.sh"],
+        capture_output=True,
+        text=True,
+    )
+    if resultado.returncode != 0:
+        erro_detalhe = resultado.stderr.strip() or "Erro desconhecido ao executar o tmux."
+        log(f"Falha ao executar tmux: {erro_detalhe}", "ERRO")
+        return False, erro_detalhe
+    return True, ""
+
+
+def enviar_comando_console(comando: str) -> tuple[bool, str]:
+    resultado = subprocess.run(
+        ["tmux", "send-keys", "-t", SESSAO_TMUX, comando, "Enter"],
+        capture_output=True,
+        text=True,
+    )
+    if resultado.returncode != 0:
+        erro = resultado.stderr.strip() or f"Nao foi possivel enviar '{comando}' para a sessao tmux."
+        return False, erro
+    return True, ""
