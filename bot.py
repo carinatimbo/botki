@@ -261,9 +261,6 @@ async def status(interaction: discord.Interaction):
         await interaction.response.send_message(f"O servidor está **OFFLINE** (Playit {estado_playit}). Usa `/iniciar` quando quiser abrir!")
 
 @bot.tree.command(name="whitelist", description="Lista todos os jogadores que estão na whitelist")
-# Descomente as duas linhas abaixo se quiser restringir apenas para o cargo Admin:
-# @app_commands.default_permissions(manage_guild=True)
-# @app_commands.checks.has_role(CARGO_ADMIN_ID)
 async def listar_whitelist(interaction: discord.Interaction):
     log(f"Comando /whitelist solicitado por {interaction.user}")
     caminho_whitelist = os.path.join(PASTA_SERVIDOR, "whitelist.json")
@@ -444,6 +441,52 @@ async def remover(interaction: discord.Interaction, nick: str):
     except Exception as e:
         log(f"Erro ao remover jogador do whitelist.json: {e}", "ERRO")
         await interaction.followup.send("Deu ruim na hora de salvar o arquivo da whitelist =(. Pede pro Frank olhar os logs.")
+
+@bot.tree.command(name="kick", description="Expulsa um jogador que está online no servidor")
+@app_commands.describe(
+    nick="Nick exato do jogador no Minecraft",
+    motivo="Motivo opcional que vai aparecer pro jogador na tela"
+)
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.checks.has_role(CARGO_ADMIN_ID)
+async def kick(interaction: discord.Interaction, nick: str, motivo: str = "Expulso pelo administrador via Discord"):
+    nick = nick.strip()
+    motivo = motivo.strip()
+    log(f"Comando /kick '{nick}' (motivo: '{motivo}') solicitado por {interaction.user}")
+
+    # Validação de segurança do nick para evitar injeção de comandos no tmux
+    if not nick.replace("_", "").replace(".", "").isalnum() or len(nick) > 16:
+        await interaction.response.send_message(
+            "Esse nick parece inválido! Usa só letras, números, `_` (ou `.` pro Bedrock) com até 16 caracteres.",
+            ephemeral=True
+        )
+        return
+
+    # Sanitiza o motivo removendo quebras de linha ou aspas que poderiam quebrar o send-keys
+    motivo_limpo = motivo.replace("\n", " ").replace("\r", " ").replace('"', "").replace("'", "")
+
+    # Só funciona se o servidor estiver online
+    if not processo_java_ativo():
+        log("Tentativa de /kick ignorada: servidor esta offline.")
+        await interaction.response.send_message("O servidor tá offline, não tem quem kickar não men")
+        return
+
+    comando_mc = f"kick {nick} {motivo_limpo}".strip()
+    log(f"Enviando '{comando_mc}' para a sessao tmux '{SESSAO_TMUX}'...")
+
+    resultado = subprocess.run(
+        ["tmux", "send-keys", "-t", SESSAO_TMUX, comando_mc, "Enter"],
+        capture_output=True,
+        text=True
+    )
+
+    if resultado.returncode != 0:
+        log(f"Falha ao enviar kick no tmux: {resultado.stderr}", "ERRO")
+        await interaction.response.send_message("Não consegui mandar o comando pro console do servidor =(. Pede pro Frank olhar os logs.")
+        return
+
+    log(f"Comando '{comando_mc}' enviado com sucesso.")
+    await interaction.response.send_message(f"Mandei kickar **{nick}** do servidor! (Motivo: *{motivo_limpo}*)")
 
 if __name__ == "__main__":
     if not DISCORD_TOKEN:
