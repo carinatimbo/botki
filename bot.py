@@ -1,16 +1,21 @@
-import socket
+import os
 import asyncio
+import socket
 import subprocess
 from datetime import datetime
+from dotenv import load_dotenv
 import discord
 from discord import app_commands
 
-PASTA_SERVIDOR = "/app/servidor"
+# Carrega as variáveis do arquivo .env para o ambiente do sistema
+load_dotenv()
+
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+PASTA_SERVIDOR = os.getenv("PASTA_SERVIDOR", "/app/servidor")
+COMANDO_PLAYIT = os.getenv("COMANDO_PLAYIT", "playit")
+
 SESSAO_TMUX = "minecraft"
 SESSAO_PLAYIT = "playit"
-# COMANDO_PLAYIT = "proot-distro login ubuntu -- playit"
-COMANDO_PLAYIT = "playit"
-
 
 def log(mensagem: str, tipo: str = "INFO"):
     agora = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
@@ -162,4 +167,10 @@ async def status(interaction: discord.Interaction):
         estado_playit = "online" if tunnel_on else "offline"
         await interaction.response.send_message(f"O servidor está **OFFLINE** (Playit {estado_playit}). Usa `/iniciar` quando quiser abrir!")
 
-bot.run("token")
+
+if __name__ == "__main__":
+    if not DISCORD_TOKEN:
+        log("Variavel DISCORD_TOKEN nao encontrada! Verifique seu arquivo .env.", "ERRO")
+        exit(1)
+
+    bot.run(DISCORD_TOKEN)
