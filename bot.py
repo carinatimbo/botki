@@ -57,8 +57,8 @@ async def iniciar(interaction: discord.Interaction):
         await interaction.response.send_message("O servidor já está rodando ou carregando!")
         return
 
-    # Mostra "BotKi está pensando..." no Discord enquanto o servidor carrega
-    await interaction.response.defer()
+    # 1. Envia a mensagem imediata no chat (substitui o defer)
+    await interaction.response.send_message("Iniciando o servidor do Minecraft... Espera um pouquim ai que eu te aviso quando der certo.")
     log(f"Abrindo sessao tmux '{SESSAO_TMUX}' na pasta '{PASTA_SERVIDOR}'...")
 
     resultado = subprocess.run(
@@ -70,34 +70,30 @@ async def iniciar(interaction: discord.Interaction):
     if resultado.returncode != 0:
         erro_detalhe = resultado.stderr.strip() or "Erro desconhecido ao executar o tmux."
         log(f"Falha ao executar tmux: {erro_detalhe}", "ERRO")
-        await interaction.followup.send("Não foi possível iniciar o servidor. Chama a iBuul pra ela ver os logs.")
+        await interaction.followup.send("Não foi possível iniciar o servidor. Pede pro Frank olhar os logs.")
         return
 
-    # Dá 2 segundos iniciais para o Java subir o processo
     await asyncio.sleep(2)
 
-    # Loop de monitoramento: tenta por até 60 vezes com intervalo de 2s (total = 120 segundos)
     tempo_maximo = 120
     intervalo = 2
 
     for segundo in range(0, tempo_maximo, intervalo):
-        # 1. Verifica se o processo crashou durante o carregamento
         if not processo_java_ativo():
             log("O processo Java encerrou inesperadamente durante a inicializacao.", "ERRO")
-            await interaction.followup.send("O servidor fechou sozinho durante a inicialização! Vixe, pede pra iBuul dar uma olhada.")
+            await interaction.followup.send("O servidor fechou sozinho quando tava abrindo, não sei porque =(. Pede pro Frank olhar os logs.")
             return
 
-        # 2. Verifica se a porta 25565 já está aceitando conexões
         if servidor_pronto_para_entrar():
             log(f"Servidor pronto e aceitando conexoes (levou ~{segundo + 2}s).")
-            await interaction.followup.send(f"Servidor **ONLINE** e pronto para jogar! (Iniciado em ~{segundo + 2}s)")
+            # 2. Envia uma segunda mensagem no chat quando a porta abrir
+            await interaction.followup.send(f"Servidor **ONLINE** e pronto para jogar, diverta-se =D! (Iniciado em ~{segundo + 2}s)")
             return
 
         await asyncio.sleep(intervalo)
 
-    # Se estourar os 120 segundos sem abrir a porta
     log("Timeout: o servidor demorou mais de 120s para abrir a porta.", "ERRO")
-    await interaction.followup.send("O servidor iniciou, mas está demorando muito para abrir. Use `/status` em instantes.")
+    await interaction.followup.send("O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ve se deu certo.")
 
 @bot.tree.command(name="status", description="Verifica se o servidor do Minecraft está online")
 async def status(interaction: discord.Interaction):
@@ -106,7 +102,7 @@ async def status(interaction: discord.Interaction):
     if servidor_pronto_para_entrar():
         await interaction.response.send_message("O servidor está **ONLINE** e pronto para entrar!")
     elif processo_java_ativo():
-        await interaction.response.send_message("O servidor está **CARREGANDO**... Aguarde mais alguns segundos.")
+        await interaction.response.send_message("O servidor está **CARREGANDO**... Espera um poquim ai man.")
     else:
         await interaction.response.send_message("O servidor está **OFFLINE**.")
 
