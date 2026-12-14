@@ -7,7 +7,6 @@ from config import (
     COMANDO_PLAYIT,
     SESSAO_TMUX,
     SESSAO_PLAYIT,
-    ARQUIVO_LOG_PLAYIT,
     log,
 )
 
@@ -38,6 +37,19 @@ def servidor_pronto_para_entrar(porta: int = 25565) -> bool:
         return s.connect_ex(("127.0.0.1", porta)) == 0
 
 
+def ler_tela_playit(ultimas_linhas: int = 10) -> str:
+    """Captura o texto atual visível no terminal da sessão tmux do Playit."""
+    res = subprocess.run(
+        ["tmux", "capture-pane", "-pt", SESSAO_PLAYIT, "-S", f"-{ultimas_linhas}"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return ""
+    linhas = [l.rstrip() for l in res.stdout.splitlines() if l.strip()]
+    return "\n".join(linhas[-ultimas_linhas:])
+
+
 def playit_ativo() -> bool:
     # 1. Verifica se a sessão tmux 'playit' está viva
     sessao = subprocess.run(
@@ -46,6 +58,10 @@ def playit_ativo() -> bool:
         stderr=subprocess.DEVNULL,
     )
     if sessao.returncode == 0:
+        # Garante que não está travado em erro de sessão não configurada
+        tela = ler_tela_playit(15)
+        if "SessionNotSetup" in tela or "command not found" in tela:
+            return False
         return True
 
     # 2. Fallback: detecta se o Playit foi iniciado manualmente fora da sessão tmux
@@ -61,10 +77,17 @@ async def iniciar_playit() -> tuple[bool, str]:
     if playit_ativo():
         return True, ""
 
+    # Se havia uma sessão antiga travada em erro, limpa antes de subir uma nova
+    subprocess.run(
+        ["tmux", "kill-session", "-t", SESSAO_PLAYIT],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
     log(f"Playit nao detectado. Abrindo sessao tmux '{SESSAO_PLAYIT}'...")
-    comando_com_log = f"{COMANDO_PLAYIT} > '{ARQUIVO_LOG_PLAYIT}' 2>&1"
+    # Executa sem redirecionar stdout (> arquivo) para preservar o TTY interativo exigido pelo Playit
     res_playit = subprocess.run(
-        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, comando_com_log],
+        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, COMANDO_PLAYIT],
         capture_output=True,
         text=True,
     )
@@ -74,16 +97,22 @@ async def iniciar_playit() -> tuple[bool, str]:
         log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
         return False, erro_playit
 
-    # Aguarda até 6 segundos para o proot-distro carregar o Ubuntu e estabilizar o Playit
-    for _ in range(3):
+    # Aguarda até 10 segundos para o proot-distro carregar o Ubuntu e estabilizar o túnel
+    for _ in range(5):
         await asyncio.sleep(2)
-        if not playit_ativo():
-            saida_erro = ""
-            if ARQUIVO_LOG_PLAYIT.exists():
-                saida_erro = ARQUIVO_LOG_PLAYIT.read_text(encoding="utf-8", errors="replace").strip()
-            detalhe = saida_erro or "A sessao do Playit fechou sozinha sem imprimir erro."
-            log(f"A sessao tmux do Playit encerrou logo apos iniciar. Motivo: {detalhe}", "ERRO")
-            return False, detalhe
+        sessao = subprocess.run(
+            ["tmux", "has-session", "-t", SESSAO_PLAYIT],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if sessao.returncode != 0:
+            log("A sessao tmux do Playit encerrou logo apos iniciar.", "ERRO")
+            return False, "A sessao do Playit fechou sozinha."
+
+        tela = ler_tela_playit(10)
+        if "SessionNotSetup" in tela:
+            log(f"Playit travou em SessionNotSetup. Tela:\n{tela}", "ERRO")
+            return False, "Playit sem sessao autenticada (SessionNotSetup)."
 
     log("Playit iniciado com sucesso.")
     return True, ""

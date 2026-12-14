@@ -1,6 +1,7 @@
 import discord
 from discord import app_commands
-from config import CARGO_ADMIN_ID, ARQUIVO_LOG, ARQUIVO_LOG_PLAYIT, log
+from config import CARGO_ADMIN_ID, ARQUIVO_LOG, log
+from servicos.sistema import ler_tela_playit
 
 
 def registrar_comandos_gerais(tree: app_commands.CommandTree):
@@ -30,13 +31,11 @@ def registrar_comandos_gerais(tree: app_commands.CommandTree):
         texto_log = "\n".join(selecionadas) or "(log vazio)"
 
         bloco_playit = ""
-        if ARQUIVO_LOG_PLAYIT.exists():
-            linhas_playit = ARQUIVO_LOG_PLAYIT.read_text(encoding="utf-8", errors="replace").splitlines()
-            if linhas_playit:
-                ultimas_playit = "\n".join(linhas_playit[-5:])
-                if len(ultimas_playit) > 400:
-                    ultimas_playit = "...\n" + ultimas_playit[-400:]
-                bloco_playit = f"\n\n**Últimas linhas do Playit:**\n```text\n{ultimas_playit}\n```"
+        ultimas_playit = ler_tela_playit(8)
+        if ultimas_playit:
+            if len(ultimas_playit) > 450:
+                ultimas_playit = "...\n" + ultimas_playit[-450:]
+            bloco_playit = f"\n\n**Tela atual do Playit (`tmux`):**\n```text\n{ultimas_playit}\n```"
 
         # Garante que a mensagem inteira nunca passe dos 2000 caracteres do Discord
         limite_bot = 1900 - len(bloco_playit)
