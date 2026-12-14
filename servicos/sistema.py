@@ -2,7 +2,14 @@ import os
 import asyncio
 import socket
 import subprocess
-from config import PASTA_SERVIDOR, COMANDO_PLAYIT, SESSAO_TMUX, SESSAO_PLAYIT, log
+from config import (
+    PASTA_SERVIDOR,
+    COMANDO_PLAYIT,
+    SESSAO_TMUX,
+    SESSAO_PLAYIT,
+    ARQUIVO_LOG_PLAYIT,
+    log,
+)
 
 
 def servidor_online_mode() -> bool:
@@ -32,13 +39,22 @@ def servidor_pronto_para_entrar(porta: int = 25565) -> bool:
 
 
 def playit_ativo() -> bool:
-    # Verifica se a sessão tmux 'playit' está viva (no Termux, o proot-distro encerra a sessão se o playit fechar)
-    resultado = subprocess.run(
+    # 1. Verifica se a sessão tmux 'playit' está viva
+    sessao = subprocess.run(
         ["tmux", "has-session", "-t", SESSAO_PLAYIT],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    return resultado.returncode == 0
+    if sessao.returncode == 0:
+        return True
+
+    # 2. Fallback: detecta se o Playit foi iniciado manualmente fora da sessão tmux
+    proc = subprocess.run(
+        ["pgrep", "-f", "[p]layit"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc.returncode == 0
 
 
 async def iniciar_playit() -> tuple[bool, str]:
@@ -46,8 +62,9 @@ async def iniciar_playit() -> tuple[bool, str]:
         return True, ""
 
     log(f"Playit nao detectado. Abrindo sessao tmux '{SESSAO_PLAYIT}'...")
+    comando_com_log = f"{COMANDO_PLAYIT} > '{ARQUIVO_LOG_PLAYIT}' 2>&1"
     res_playit = subprocess.run(
-        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, COMANDO_PLAYIT],
+        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, comando_com_log],
         capture_output=True,
         text=True,
     )
@@ -61,8 +78,12 @@ async def iniciar_playit() -> tuple[bool, str]:
     for _ in range(3):
         await asyncio.sleep(2)
         if not playit_ativo():
-            log("A sessao tmux do Playit encerrou logo apos iniciar.", "ERRO")
-            return False, "A sessao do Playit fechou sozinha."
+            saida_erro = ""
+            if ARQUIVO_LOG_PLAYIT.exists():
+                saida_erro = ARQUIVO_LOG_PLAYIT.read_text(encoding="utf-8", errors="replace").strip()
+            detalhe = saida_erro or "A sessao do Playit fechou sozinha sem imprimir erro."
+            log(f"A sessao tmux do Playit encerrou logo apos iniciar. Motivo: {detalhe}", "ERRO")
+            return False, detalhe
 
     log("Playit iniciado com sucesso.")
     return True, ""
