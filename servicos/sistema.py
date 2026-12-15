@@ -51,26 +51,33 @@ def ler_tela_playit(ultimas_linhas: int = 10) -> str:
 
 
 def playit_ativo() -> bool:
-    # 1. Verifica se a sessão tmux 'playit' está viva
+    # 1. Verifica se existe o processo real do binário playit rodando (evita falso positivo de bash/logs)
+    proc_exato = subprocess.run(
+        ["pgrep", "-f", "/playit"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if proc_exato.returncode != 0:
+        # Se nem o processo existe no sistema, está garantidamente offline
+        return False
+
+    # 2. Se estiver na sessão tmux dedicada, exige confirmação positiva nas últimas linhas da tela
     sessao = subprocess.run(
         ["tmux", "has-session", "-t", SESSAO_PLAYIT],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     if sessao.returncode == 0:
-        # Garante que não está travado em erro de sessão não configurada
-        tela = ler_tela_playit(15)
-        if "SessionNotSetup" in tela or "command not found" in tela:
+        tela = ler_tela_playit(8).lower()
+        sinais_erro = ("sessionnotsetup", "command not found", "shutdown complete", "claim", "error")
+        if any(erro in tela for erro in sinais_erro):
             return False
-        return True
 
-    # 2. Fallback: detecta se o Playit foi iniciado manualmente fora da sessão tmux
-    proc = subprocess.run(
-        ["pgrep", "-f", "[p]layit"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return proc.returncode == 0
+        sinais_online = ("tunnel running", ".ply.gg", "control channel connected", "registered")
+        return any(ok in tela for ok in sinais_online)
+
+    # 3. Se passou pelo passo 1 (processo /playit vivo) mas não está no tmux 'playit', está rodando manual
+    return True
 
 
 async def iniciar_playit() -> tuple[bool, str]:
