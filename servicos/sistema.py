@@ -23,6 +23,9 @@ _SINAIS_ONLINE_PLAYIT = (
     "tunnels loaded",
     'account_status="verified"',
     "playit connected",
+    "new tcp client",
+    "tcp_clients",
+    "tunnel_id:",
     "tunnel running",
     ".ply.gg",
     "control channel connected",
@@ -93,6 +96,7 @@ async def ler_tela_playit(ultimas_linhas: int = 10) -> str:
     rc, stdout, _ = await _executar_comando(
         "tmux",
         "capture-pane",
+        "-J",
         "-pt",
         SESSAO_PLAYIT,
         "-S",
@@ -127,9 +131,21 @@ async def _sessao_tmux_viva(nome_sessao: str) -> bool:
 def _tela_playit_conectada(tela: str) -> bool:
     """Avalia a tela do tmux de baixo para cima para priorizar o estado mais recente."""
     for linha in reversed(tela.lower().splitlines()):
+        if "claim_instructions" in linha:
+            continue
         if any(erro in linha for erro in _SINAIS_ERRO_PLAYIT):
             return False
         if any(ok in linha for ok in _SINAIS_ONLINE_PLAYIT):
+            return True
+    return False
+
+
+def _tem_erro_config_playit(tela: str) -> bool:
+    """Detecta erros de configuracao/autenticacao ignorando linhas de claim_instructions."""
+    for linha in tela.lower().splitlines():
+        if "claim_instructions" in linha:
+            continue
+        if any(erro in linha for erro in ("command not found", "claim", "secret key invalid")):
             return True
     return False
 
@@ -138,7 +154,7 @@ async def playit_ativo() -> bool:
     if not await _sessao_tmux_viva(SESSAO_PLAYIT):
         return False
 
-    tela = await ler_tela_playit(10)
+    tela = await ler_tela_playit(80)
     return _tela_playit_conectada(tela)
 
 
@@ -177,11 +193,11 @@ async def iniciar_playit() -> tuple[bool, str]:
             log("A sessao tmux do Playit encerrou logo apos iniciar.", "ERRO")
             return False, "A sessao do Playit fechou sozinha."
 
-        ultima_tela = await ler_tela_playit(10)
-        tela_lower = ultima_tela.lower()
+        ultima_tela = await ler_tela_playit(80)
 
-        if any(erro in tela_lower for erro in ("command not found", "claim", "secret key invalid")):
-            log(f"Playit reportou erro de configuracao. Tela:\n{ultima_tela}", "ERRO")
+        if _tem_erro_config_playit(ultima_tela):
+            log(f"Playit reportou erro de configuracao. Encerrando sessao. Tela:\n{ultima_tela}", "ERRO")
+            await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
             return False, "Playit encontrou erro de autenticacao ou comando."
 
         if await playit_ativo():
