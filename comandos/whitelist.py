@@ -1,15 +1,19 @@
+import asyncio
 import os
 import discord
 from discord import app_commands
-from config import CARGO_ADMIN_ID, log, nick_valido
-from servicos.sistema import processo_java_ativo, servidor_online_mode, enviar_comando_console
+from config import log
+from comandos.comum import comando_adm, responder_erro_admin, validar_nick_ou_responder
+from servicos.sistema import enviar_comando_console, processo_java_ativo, servidor_online_mode
 from servicos.whitelist_service import (
+    buscar_uuid_mojang,
     caminho_whitelist,
     gerar_uuid_offline,
-    buscar_uuid_mojang,
     ler_whitelist,
     salvar_whitelist,
 )
+
+_lock_whitelist = asyncio.Lock()
 
 
 def registrar_comandos_whitelist(tree: app_commands.CommandTree):
@@ -45,31 +49,26 @@ def registrar_comandos_whitelist(tree: app_commands.CommandTree):
 
         except Exception as e:
             log(f"Erro ao ler whitelist.json: {e}", "ERRO")
-            await interaction.response.send_message("Deu ruim na hora de ler a whitelist =(. Pede pro Frank olhar os logs.")
+            await responder_erro_admin(interaction, "Deu ruim na hora de ler a whitelist =(.")
 
     @tree.command(name="add", description="Adiciona um jogador na whitelist do servidor")
     @app_commands.describe(nick="Nick exato do jogador no Minecraft")
-    @app_commands.default_permissions(manage_guild=True)
-    @app_commands.checks.has_role(CARGO_ADMIN_ID)
+    @comando_adm
     async def add(interaction: discord.Interaction, nick: str):
         nick = nick.strip()
         log(f"Comando /add '{nick}' solicitado por {interaction.user}")
 
-        if not nick_valido(nick):
-            await interaction.response.send_message(
-                "Esse nick parece inválido! Usa só letras, números, `_` (ou `.` pro Bedrock) com até 16 caracteres.",
-                ephemeral=True,
-            )
+        if not await validar_nick_ou_responder(interaction, nick):
             return
 
         # 1. Se o servidor estiver ONLINE, manda direto pelo console do tmux
-        if processo_java_ativo():
+        if await processo_java_ativo():
             log(f"Servidor ativo: enviando 'whitelist add {nick}' pelo tmux...")
-            sucesso, erro_detalhe = enviar_comando_console(f"whitelist add {nick}")
+            sucesso, erro_detalhe = await enviar_comando_console(f"whitelist add {nick}")
 
             if not sucesso:
                 log(f"Falha ao enviar whitelist add no tmux: {erro_detalhe}", "ERRO")
-                await interaction.response.send_message("Não consegui mandar o comando pro console do servidor =(. Pede pro Frank olhar os logs.")
+                await responder_erro_admin(interaction, "Não consegui mandar o comando pro console do servidor =(.")
                 return
 
             log(f"Comando whitelist add {nick} enviado com sucesso.")
@@ -81,63 +80,59 @@ def registrar_comandos_whitelist(tree: app_commands.CommandTree):
         # 2. Se o servidor estiver OFFLINE, edita o whitelist.json direto na pasta
         await interaction.response.defer()
 
-        try:
-            whitelist = ler_whitelist()
+        async with _lock_whitelist:
+            try:
+                whitelist = ler_whitelist()
 
-            if any(item.get("name", "").lower() == nick.lower() for item in whitelist):
-                log(f"Jogador '{nick}' ja estava no whitelist.json.")
-                await interaction.followup.send(f"O jogador **{nick}** já tá na whitelist!")
-                return
-
-            if servidor_online_mode():
-                player_uuid = buscar_uuid_mojang(nick)
-                if not player_uuid:
-                    log(f"Nick '{nick}' nao encontrado na API da Mojang (online-mode=true).", "ERRO")
-                    await interaction.followup.send(
-                        f"Não achei nenhuma conta original da Mojang com o nick **{nick}** =(. Confere se digitou certinho!"
-                    )
+                if any(item.get("name", "").lower() == nick.lower() for item in whitelist):
+                    log(f"Jogador '{nick}' ja estava no whitelist.json.")
+                    await interaction.followup.send(f"O jogador **{nick}** já tá na whitelist!")
                     return
-            else:
-                player_uuid = gerar_uuid_offline(nick)
 
-            whitelist.append({
-                "uuid": player_uuid,
-                "name": nick,
-            })
-            salvar_whitelist(whitelist)
+                if servidor_online_mode():
+                    player_uuid = await buscar_uuid_mojang(nick)
+                    if not player_uuid:
+                        log(f"Nick '{nick}' nao encontrado na API da Mojang (online-mode=true).", "ERRO")
+                        await interaction.followup.send(
+                            f"Não achei nenhuma conta original da Mojang com o nick **{nick}** =(. Confere se digitou certinho!"
+                        )
+                        return
+                else:
+                    player_uuid = gerar_uuid_offline(nick)
 
-            log(f"Jogador '{nick}' ({player_uuid}) adicionado ao whitelist.json com sucesso.")
-            await interaction.followup.send(
-                f"Prontinho! Adicionei **{nick}** na whitelist. Assim que o servidor ligar, já pode entrar =D"
-            )
+                whitelist.append({
+                    "uuid": player_uuid,
+                    "name": nick,
+                })
+                salvar_whitelist(whitelist)
 
-        except Exception as e:
-            log(f"Erro ao manipular whitelist.json: {e}", "ERRO")
-            await interaction.followup.send("Deu ruim na hora de salvar o arquivo da whitelist =(. Pede pro Frank olhar os logs.")
+                log(f"Jogador '{nick}' ({player_uuid}) adicionado ao whitelist.json com sucesso.")
+                await interaction.followup.send(
+                    f"Prontinho! Adicionei **{nick}** na whitelist. Assim que o servidor ligar, já pode entrar =D"
+                )
+
+            except Exception as e:
+                log(f"Erro ao manipular whitelist.json: {e}", "ERRO")
+                await responder_erro_admin(interaction, "Deu ruim na hora de salvar o arquivo da whitelist =(.")
 
     @tree.command(name="remover", description="Remove um jogador da whitelist do servidor")
     @app_commands.describe(nick="Nick exato do jogador no Minecraft")
-    @app_commands.default_permissions(manage_guild=True)
-    @app_commands.checks.has_role(CARGO_ADMIN_ID)
+    @comando_adm
     async def remover(interaction: discord.Interaction, nick: str):
         nick = nick.strip()
         log(f"Comando /remover '{nick}' solicitado por {interaction.user}")
 
-        if not nick_valido(nick):
-            await interaction.response.send_message(
-                "Esse nick parece inválido! Usa só letras, números, `_` (ou `.` pro Bedrock) com até 16 caracteres.",
-                ephemeral=True,
-            )
+        if not await validar_nick_ou_responder(interaction, nick):
             return
 
         # 1. Se o servidor estiver ONLINE, manda direto pelo console do tmux
-        if processo_java_ativo():
+        if await processo_java_ativo():
             log(f"Servidor ativo: enviando 'whitelist remove {nick}' pelo tmux...")
-            sucesso, erro_detalhe = enviar_comando_console(f"whitelist remove {nick}")
+            sucesso, erro_detalhe = await enviar_comando_console(f"whitelist remove {nick}")
 
             if not sucesso:
                 log(f"Falha ao enviar whitelist remove no tmux: {erro_detalhe}", "ERRO")
-                await interaction.response.send_message("Não consegui mandar o comando pro console do servidor =(. Pede pro Frank olhar os logs.")
+                await responder_erro_admin(interaction, "Não consegui mandar o comando pro console do servidor =(.")
                 return
 
             log(f"Comando whitelist remove {nick} enviado com sucesso.")
@@ -148,28 +143,29 @@ def registrar_comandos_whitelist(tree: app_commands.CommandTree):
         await interaction.response.defer()
         caminho = caminho_whitelist()
 
-        try:
-            if not os.path.exists(caminho):
-                log("Arquivo whitelist.json nao encontrado ao tentar remover jogador.")
-                await interaction.followup.send("O arquivo da whitelist nem existe ainda, então não tem ninguém lá pra remover!")
-                return
+        async with _lock_whitelist:
+            try:
+                if not os.path.exists(caminho):
+                    log("Arquivo whitelist.json nao encontrado ao tentar remover jogador.")
+                    await interaction.followup.send("O arquivo da whitelist nem existe ainda, então não tem ninguém lá pra remover!")
+                    return
 
-            whitelist = ler_whitelist()
-            nova_whitelist = [
-                item for item in whitelist
-                if item.get("name", "").lower() != nick.lower()
-            ]
+                whitelist = ler_whitelist()
+                nova_whitelist = [
+                    item for item in whitelist
+                    if item.get("name", "").lower() != nick.lower()
+                ]
 
-            if len(nova_whitelist) == len(whitelist):
-                log(f"Jogador '{nick}' nao encontrado no whitelist.json.")
-                await interaction.followup.send(f"O jogador **{nick}** nem tava na whitelist!")
-                return
+                if len(nova_whitelist) == len(whitelist):
+                    log(f"Jogador '{nick}' nao encontrado no whitelist.json.")
+                    await interaction.followup.send(f"O jogador **{nick}** nem tava na whitelist!")
+                    return
 
-            salvar_whitelist(nova_whitelist)
+                salvar_whitelist(nova_whitelist)
 
-            log(f"Jogador '{nick}' removido do whitelist.json com sucesso.")
-            await interaction.followup.send(f"Prontinho! Tirei **{nick}** da whitelist.")
+                log(f"Jogador '{nick}' removido do whitelist.json com sucesso.")
+                await interaction.followup.send(f"Prontinho! Tirei **{nick}** da whitelist.")
 
-        except Exception as e:
-            log(f"Erro ao remover jogador do whitelist.json: {e}", "ERRO")
-            await interaction.followup.send("Deu ruim na hora de salvar o arquivo da whitelist =(. Pede pro Frank olhar os logs.")
+            except Exception as e:
+                log(f"Erro ao remover jogador do whitelist.json: {e}", "ERRO")
+                await responder_erro_admin(interaction, "Deu ruim na hora de salvar o arquivo da whitelist =(.")

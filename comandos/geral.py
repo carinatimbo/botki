@@ -1,7 +1,15 @@
+from collections import deque
+from pathlib import Path
 import discord
 from discord import app_commands
-from config import CARGO_ADMIN_ID, ARQUIVO_LOG, log
+from config import ARQUIVO_LOG, log
+from comandos.comum import comando_adm
 from servicos.sistema import ler_tela_playit
+
+
+def _ler_ultimas_linhas(caminho: Path, quantidade: int) -> list[str]:
+    with open(caminho, "r", encoding="utf-8", errors="replace") as f:
+        return [linha.rstrip("\r\n") for linha in deque(f, maxlen=quantidade)]
 
 
 def registrar_comandos_gerais(tree: app_commands.CommandTree):
@@ -17,8 +25,7 @@ def registrar_comandos_gerais(tree: app_commands.CommandTree):
 
     @tree.command(name="log", description="Mostra as últimas linhas de log do bot")
     @app_commands.describe(linhas="Quantidade de linhas para exibir (padrão: 20, máximo: 100)")
-    @app_commands.default_permissions(manage_guild=True)
-    @app_commands.checks.has_role(CARGO_ADMIN_ID)
+    @comando_adm
     async def ver_log(interaction: discord.Interaction, linhas: app_commands.Range[int, 1, 100] = 20):
         log(f"Comando /log (linhas={linhas}) solicitado por {interaction.user}")
 
@@ -26,23 +33,29 @@ def registrar_comandos_gerais(tree: app_commands.CommandTree):
             await interaction.response.send_message("Ainda não tem nenhum arquivo de log gerado!", ephemeral=True)
             return
 
-        todas_linhas = ARQUIVO_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
-        selecionadas = todas_linhas[-linhas:]
+        selecionadas = _ler_ultimas_linhas(ARQUIVO_LOG, linhas)
         texto_log = "\n".join(selecionadas) or "(log vazio)"
 
         bloco_playit = ""
-        ultimas_playit = ler_tela_playit(8)
+        ultimas_playit = await ler_tela_playit(8)
         if ultimas_playit:
             if len(ultimas_playit) > 450:
                 ultimas_playit = "...\n" + ultimas_playit[-450:]
             bloco_playit = f"\n\n**Tela atual do Playit (`tmux`):**\n```text\n{ultimas_playit}\n```"
 
-        # Garante que a mensagem inteira nunca passe dos 2000 caracteres do Discord
-        limite_bot = 1900 - len(bloco_playit)
-        if len(texto_log) > limite_bot:
-            texto_log = "... (cortado pelo limite do Discord)\n" + texto_log[-limite_bot:]
+        cabecalho = f"**Últimas {len(selecionadas)} linhas do BotKi:**\n```text\n"
+        rodape = f"\n```{bloco_playit}"
+        espaco_disponivel = 2000 - len(cabecalho) - len(rodape)
 
-        mensagem = f"**Últimas {len(selecionadas)} linhas do BotKi:**\n```text\n{texto_log}\n```{bloco_playit}"
+        if len(texto_log) > espaco_disponivel:
+            aviso_corte = "... (cortado pelo limite do Discord)\n"
+            limite_conteudo = max(0, espaco_disponivel - len(aviso_corte))
+            if limite_conteudo > 0:
+                texto_log = aviso_corte + texto_log[-limite_conteudo:]
+            else:
+                texto_log = aviso_corte[:max(0, espaco_disponivel)]
+
+        mensagem = f"{cabecalho}{texto_log}{rodape}"[:2000]
         await interaction.response.send_message(mensagem, ephemeral=True)
 
     @tree.command(name="help", description="Mostra todos os comandos que eu sei fazer")
@@ -53,7 +66,7 @@ def registrar_comandos_gerais(tree: app_commands.CommandTree):
         comandos_adm = []
 
         for cmd in sorted(tree.get_commands(), key=lambda c: c.name):
-            eh_adm = bool(cmd.checks) or (cmd.default_permissions is not None)
+            eh_adm = getattr(cmd.callback, "_eh_adm", False) or (cmd.default_permissions is not None)
             linha = f"• **`/{cmd.name}`** — {cmd.description}"
 
             if eh_adm:

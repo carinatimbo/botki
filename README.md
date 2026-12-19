@@ -27,15 +27,16 @@ O BotKi opera como uma ponte entre o Discord e as sessões em segundo plano (`tm
 ```text
 botki/
 ├── bot.py                        # Ponto de entrada: inicializa o bot, sincroniza comandos e trata erros
-├── config.py                     # Carrega variáveis do .env, logs com timestamp e validação de nicks
+├── config.py                     # Carrega variáveis do .env, logs rotativos e validação de nicks
 ├── start.sh                      # Script de inicialização no tmux (abre o console do bot automaticamente)
 ├── requirements.txt              # Dependências Python (discord.py, python-dotenv)
 ├── .env.example                  # Modelo de variáveis de ambiente
 ├── servicos/
-│   ├── sistema.py                # Controle de processos (pgrep), porta 25565, tmux e server.properties
-│   └── whitelist_service.py      # Manipulação do whitelist.json e geração/consulta de UUID
+│   ├── sistema.py                # Controle assíncrono de processos (pgrep), porta 25565, tmux e server.properties
+│   └── whitelist_service.py      # Manipulação atômica do whitelist.json e geração/consulta assíncrona de UUID
 └── comandos/
-    ├── geral.py                  # /saudacao, /bombot, /help
+    ├── comum.py                  # Decorador de ADM e helpers compartilhados de validação/resposta
+    ├── geral.py                  # /saudacao, /bombot, /help, /log
     ├── servidor.py               # /iniciar, /parar, /status, /kick
     └── whitelist.py              # /whitelist, /add, /remover
 ```
@@ -56,6 +57,7 @@ botki/
 * **`/add <nick>`** — Adiciona um jogador (Java ou Bedrock) na whitelist.
 * **`/remover <nick>`** — Remove um jogador da whitelist.
 * **`/kick <nick> [motivo]`** — Expulsa um jogador que esteja online no momento.
+* **`/log [linhas]`** — Exibe as últimas linhas do `bot.log` e a tela ao vivo do Playit no `tmux` (resposta efêmera).
 
 ---
 

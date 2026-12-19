@@ -1,6 +1,15 @@
+import shutil
+import sys
 import discord
 from discord import app_commands
-from config import DISCORD_TOKEN, log
+from config import (
+    DISCORD_GUILD_ID,
+    DISCORD_TOKEN,
+    MSG_CONTATO_ADMIN,
+    PASTA_SERVIDOR,
+    log,
+    validar_config,
+)
 from comandos.geral import registrar_comandos_gerais
 from comandos.servidor import registrar_comandos_servidor
 from comandos.whitelist import registrar_comandos_whitelist
@@ -14,8 +23,14 @@ class BotKi(discord.Client):
         self.tree = app_commands.CommandTree(self)
 
     async def setup_hook(self):
-        log("Sincronizando comandos slash com o Discord...")
-        await self.tree.sync()
+        if DISCORD_GUILD_ID:
+            guild = discord.Object(id=DISCORD_GUILD_ID)
+            log(f"Sincronizando comandos slash apenas no servidor de testes (guild={DISCORD_GUILD_ID})...")
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+        else:
+            log("Sincronizando comandos slash globais com o Discord...")
+            await self.tree.sync()
         log("Comandos slash sincronizados com sucesso.")
 
 
@@ -32,26 +47,52 @@ async def on_ready():
     log(f"Bot conectado com sucesso como {bot.user}!")
 
 
+async def _responder_erro_interacao(interaction: discord.Interaction, mensagem: str) -> None:
+    if interaction.response.is_done():
+        await interaction.followup.send(mensagem, ephemeral=True)
+    else:
+        await interaction.response.send_message(mensagem, ephemeral=True)
+
+
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
-    if isinstance(error, app_commands.MissingRole):
-        log(f"Acesso negado para {interaction.user} no comando /{interaction.command.name} (cargo ausente).", "ERRO")
-        await interaction.response.send_message(
+    nome_comando = interaction.command.name if interaction.command else "desconhecido"
+
+    if isinstance(error, (app_commands.MissingRole, app_commands.CheckFailure)):
+        log(f"Acesso negado para {interaction.user} no comando /{nome_comando}.", "ERRO")
+        await _responder_erro_interacao(
+            interaction,
             "Opa! Só quem é ADM pode usar esse comando.",
-            ephemeral=True,
+        )
+    elif isinstance(error, app_commands.CommandOnCooldown):
+        await _responder_erro_interacao(
+            interaction,
+            f"Calma aí! Tenta esse comando de novo em {error.retry_after:.0f}s.",
         )
     else:
-        log(f"Erro inesperado no comando /{interaction.command.name}: {error}", "ERRO")
-        if not interaction.response.is_done():
-            await interaction.response.send_message(
-                "Deu algum erro estranho aqui =(. Pede pro Frank olhar os logs.",
-                ephemeral=True,
-            )
+        log(f"Erro inesperado no comando /{nome_comando}: {error}", "ERRO")
+        await _responder_erro_interacao(
+            interaction,
+            f"Deu algum erro estranho aqui =(. {MSG_CONTATO_ADMIN}",
+        )
+
+
+def _verificar_ambiente() -> None:
+    from pathlib import Path
+
+    if not Path(PASTA_SERVIDOR).exists():
+        log(f"PASTA_SERVIDOR '{PASTA_SERVIDOR}' ainda nao existe no sistema.", "AVISO")
+    for binario in ("tmux", "pgrep"):
+        if not shutil.which(binario):
+            log(f"Dependencia de sistema '{binario}' nao encontrada no PATH.", "AVISO")
 
 
 if __name__ == "__main__":
-    if not DISCORD_TOKEN:
-        log("Variavel DISCORD_TOKEN nao encontrada! Verifique seu arquivo .env.", "ERRO")
-        exit(1)
+    erros_config = validar_config()
+    if erros_config:
+        for erro in erros_config:
+            log(erro, "ERRO")
+        sys.exit(1)
 
+    _verificar_ambiente()
     bot.run(DISCORD_TOKEN)

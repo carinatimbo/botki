@@ -1,151 +1,227 @@
-import os
 import asyncio
-import socket
-import subprocess
+import os
 from config import (
-    PASTA_SERVIDOR,
     COMANDO_PLAYIT,
-    SESSAO_TMUX,
+    PASTA_SERVIDOR,
+    PORTA_MINECRAFT,
     SESSAO_PLAYIT,
+    SESSAO_TMUX,
+    TIMEOUT_PLAYIT,
     log,
 )
+
+_SINAIS_ERRO_PLAYIT = (
+    "playitd error:",
+    "command not found",
+    "shutdown complete",
+    "claim",
+    "failed to",
+    "secret key invalid",
+)
+
+_SINAIS_ONLINE_PLAYIT = (
+    "tunnels loaded",
+    'account_status="verified"',
+    "playit connected",
+    "tunnel running",
+    ".ply.gg",
+    "control channel connected",
+    "registered",
+)
+
+
+async def _executar_comando(*args: str, timeout: float = 10.0) -> tuple[int, str, str]:
+    """Executa um comando externo sem bloquear o event loop."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        binario = args[0] if args else "comando"
+        return 127, "", f"Comando '{binario}' nao encontrado no sistema."
+
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return 124, "", f"Tempo esgotado ao executar '{args[0]}'."
+
+    return (
+        proc.returncode if proc.returncode is not None else 1,
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def servidor_online_mode() -> bool:
     props_path = os.path.join(PASTA_SERVIDOR, "server.properties")
     if not os.path.exists(props_path):
         return True
-    with open(props_path, "r", encoding="utf-8") as f:
-        for linha in f:
-            if linha.strip().startswith("online-mode="):
-                return linha.strip().split("=", 1)[1].lower() == "true"
+    try:
+        with open(props_path, "r", encoding="utf-8") as f:
+            for linha in f:
+                if linha.strip().startswith("online-mode="):
+                    return linha.strip().split("=", 1)[1].lower() == "true"
+    except OSError as e:
+        log(f"Nao foi possivel ler server.properties: {e}", "AVISO")
     return True
 
 
-def processo_java_ativo() -> bool:
-    resultado = subprocess.run(
-        ["pgrep", "-f", "paper.jar"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return resultado.returncode == 0
+async def processo_java_ativo() -> bool:
+    rc, _, _ = await _executar_comando("pgrep", "-f", r"java.*paper\.jar")
+    return rc == 0
 
 
-def servidor_pronto_para_entrar(porta: int = 25565) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(1.0)
-        return s.connect_ex(("127.0.0.1", porta)) == 0
+async def servidor_pronto_para_entrar(porta: int = PORTA_MINECRAFT) -> bool:
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", porta),
+            timeout=1.0,
+        )
+        writer.close()
+        await writer.wait_closed()
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
 
 
-def ler_tela_playit(ultimas_linhas: int = 10) -> str:
+async def ler_tela_playit(ultimas_linhas: int = 10) -> str:
     """Captura o texto atual visível no terminal da sessão tmux do Playit."""
-    res = subprocess.run(
-        ["tmux", "capture-pane", "-pt", SESSAO_PLAYIT, "-S", f"-{ultimas_linhas}"],
-        capture_output=True,
-        text=True,
+    rc, stdout, _ = await _executar_comando(
+        "tmux",
+        "capture-pane",
+        "-pt",
+        SESSAO_PLAYIT,
+        "-S",
+        f"-{ultimas_linhas}",
     )
-    if res.returncode != 0:
+    if rc != 0:
         return ""
-    linhas = [l.rstrip() for l in res.stdout.splitlines() if l.strip()]
+    linhas = [linha.rstrip() for linha in stdout.splitlines() if linha.strip()]
     return "\n".join(linhas[-ultimas_linhas:])
 
 
-def playit_ativo() -> bool:
-    # 1. Verifica se existe o processo real do binário playit rodando (evita falso positivo de bash/logs)
-    proc_exato = subprocess.run(
-        ["pgrep", "-f", "/playit"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if proc_exato.returncode != 0:
-        # Se nem o processo existe no sistema, está garantidamente offline
+async def _sessao_tmux_viva(nome_sessao: str) -> bool:
+    rc_has, _, _ = await _executar_comando("tmux", "has-session", "-t", nome_sessao)
+    if rc_has != 0:
         return False
 
-    # 2. Se estiver na sessão tmux dedicada, exige confirmação positiva nas últimas linhas da tela
-    sessao = subprocess.run(
-        ["tmux", "has-session", "-t", SESSAO_PLAYIT],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    rc_panes, stdout, _ = await _executar_comando(
+        "tmux",
+        "list-panes",
+        "-t",
+        nome_sessao,
+        "-F",
+        "#{pane_dead}",
     )
-    if sessao.returncode == 0:
-        tela = ler_tela_playit(8).lower()
-        sinais_erro = ("sessionnotsetup", "command not found", "shutdown complete", "claim", "error")
-        if any(erro in tela for erro in sinais_erro):
+    if rc_panes == 0 and stdout.strip():
+        estados = [linha.strip() for linha in stdout.splitlines() if linha.strip()]
+        if estados and all(estado == "1" for estado in estados):
             return False
-
-        sinais_online = ("tunnel running", ".ply.gg", "control channel connected", "registered")
-        return any(ok in tela for ok in sinais_online)
-
-    # 3. Se passou pelo passo 1 (processo /playit vivo) mas não está no tmux 'playit', está rodando manual
     return True
 
 
+def _tela_playit_conectada(tela: str) -> bool:
+    """Avalia a tela do tmux de baixo para cima para priorizar o estado mais recente."""
+    for linha in reversed(tela.lower().splitlines()):
+        if any(erro in linha for erro in _SINAIS_ERRO_PLAYIT):
+            return False
+        if any(ok in linha for ok in _SINAIS_ONLINE_PLAYIT):
+            return True
+    return False
+
+
+async def playit_ativo() -> bool:
+    if not await _sessao_tmux_viva(SESSAO_PLAYIT):
+        return False
+
+    tela = await ler_tela_playit(10)
+    return _tela_playit_conectada(tela)
+
+
 async def iniciar_playit() -> tuple[bool, str]:
-    if playit_ativo():
+    if await playit_ativo():
         return True, ""
 
-    # Se havia uma sessão antiga travada em erro, limpa antes de subir uma nova
-    subprocess.run(
-        ["tmux", "kill-session", "-t", SESSAO_PLAYIT],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Limpa eventual sessao antiga travada ou morta antes de subir uma nova
+    await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
 
     log(f"Playit nao detectado. Abrindo sessao tmux '{SESSAO_PLAYIT}'...")
     # Executa sem redirecionar stdout (> arquivo) para preservar o TTY interativo exigido pelo Playit
-    res_playit = subprocess.run(
-        ["tmux", "new-session", "-d", "-s", SESSAO_PLAYIT, COMANDO_PLAYIT],
-        capture_output=True,
-        text=True,
+    rc, _, stderr = await _executar_comando(
+        "tmux",
+        "new-session",
+        "-d",
+        "-s",
+        SESSAO_PLAYIT,
+        COMANDO_PLAYIT,
     )
 
-    if res_playit.returncode != 0:
-        erro_playit = res_playit.stderr.strip() or "Erro ao criar sessao tmux do Playit."
+    if rc != 0:
+        erro_playit = stderr.strip() or "Erro ao criar sessao tmux do Playit."
         log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
         return False, erro_playit
 
-    # Aguarda até 10 segundos para o proot-distro carregar o Ubuntu e estabilizar o túnel
-    for _ in range(5):
-        await asyncio.sleep(2)
-        sessao = subprocess.run(
-            ["tmux", "has-session", "-t", SESSAO_PLAYIT],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if sessao.returncode != 0:
+    # Aguarda ate TIMEOUT_PLAYIT para o proot-distro/playit conectar o tunel (com saida antecipada)
+    intervalo = 1.5
+    tentativas = max(1, int(TIMEOUT_PLAYIT / intervalo))
+    ultima_tela = ""
+
+    for _ in range(tentativas):
+        await asyncio.sleep(intervalo)
+
+        if not await _sessao_tmux_viva(SESSAO_PLAYIT):
             log("A sessao tmux do Playit encerrou logo apos iniciar.", "ERRO")
             return False, "A sessao do Playit fechou sozinha."
 
-        tela = ler_tela_playit(10)
-        if "SessionNotSetup" in tela:
-            log(f"Playit travou em SessionNotSetup. Tela:\n{tela}", "ERRO")
-            return False, "Playit sem sessao autenticada (SessionNotSetup)."
+        ultima_tela = await ler_tela_playit(10)
+        tela_lower = ultima_tela.lower()
 
-    log("Playit iniciado com sucesso.")
-    return True, ""
+        if any(erro in tela_lower for erro in ("command not found", "claim", "secret key invalid")):
+            log(f"Playit reportou erro de configuracao. Tela:\n{ultima_tela}", "ERRO")
+            return False, "Playit encontrou erro de autenticacao ou comando."
+
+        if await playit_ativo():
+            log("Playit iniciado e tunel conectado com sucesso.")
+            return True, ""
+
+    log(f"Playit nao confirmou conexao do tunel em {TIMEOUT_PLAYIT}s. Encerrando sessao presa. Tela:\n{ultima_tela}", "ERRO")
+    await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
+    return False, "O Playit iniciou, mas nao confirmou a conexao do tunel a tempo."
 
 
-def iniciar_sessao_minecraft() -> tuple[bool, str]:
+async def iniciar_sessao_minecraft() -> tuple[bool, str]:
     log(f"Abrindo sessao tmux '{SESSAO_TMUX}' na pasta '{PASTA_SERVIDOR}'...")
-    resultado = subprocess.run(
-        ["tmux", "new-session", "-d", "-s", SESSAO_TMUX, "-c", PASTA_SERVIDOR, "./start.sh"],
-        capture_output=True,
-        text=True,
+    rc, _, stderr = await _executar_comando(
+        "tmux",
+        "new-session",
+        "-d",
+        "-s",
+        SESSAO_TMUX,
+        "-c",
+        PASTA_SERVIDOR,
+        "./start.sh",
     )
-    if resultado.returncode != 0:
-        erro_detalhe = resultado.stderr.strip() or "Erro desconhecido ao executar o tmux."
+    if rc != 0:
+        erro_detalhe = stderr.strip() or "Erro desconhecido ao executar o tmux."
         log(f"Falha ao executar tmux: {erro_detalhe}", "ERRO")
         return False, erro_detalhe
     return True, ""
 
 
-def enviar_comando_console(comando: str) -> tuple[bool, str]:
-    resultado = subprocess.run(
-        ["tmux", "send-keys", "-t", SESSAO_TMUX, comando, "Enter"],
-        capture_output=True,
-        text=True,
+async def enviar_comando_console(comando: str) -> tuple[bool, str]:
+    rc, _, stderr = await _executar_comando(
+        "tmux",
+        "send-keys",
+        "-t",
+        SESSAO_TMUX,
+        comando,
+        "Enter",
     )
-    if resultado.returncode != 0:
-        erro = resultado.stderr.strip() or f"Nao foi possivel enviar '{comando}' para a sessao tmux."
+    if rc != 0:
+        erro = stderr.strip() or f"Nao foi possivel enviar '{comando}' para a sessao tmux."
         return False, erro
     return True, ""
