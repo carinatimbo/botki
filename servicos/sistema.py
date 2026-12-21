@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 from config import (
     COMANDO_PLAYIT,
     PASTA_SERVIDOR,
@@ -91,14 +92,14 @@ async def servidor_pronto_para_entrar(porta: int = PORTA_MINECRAFT) -> bool:
         return False
 
 
-async def ler_tela_playit(ultimas_linhas: int = 10) -> str:
-    """Captura o texto atual visível no terminal da sessão tmux do Playit."""
+async def _ler_tela_tmux(nome_sessao: str, ultimas_linhas: int = 10) -> str:
+    """Captura o texto atual visivel no terminal de uma sessao tmux."""
     rc, stdout, _ = await _executar_comando(
         "tmux",
         "capture-pane",
         "-J",
         "-pt",
-        SESSAO_PLAYIT,
+        nome_sessao,
         "-S",
         f"-{ultimas_linhas}",
     )
@@ -106,6 +107,16 @@ async def ler_tela_playit(ultimas_linhas: int = 10) -> str:
         return ""
     linhas = [linha.rstrip() for linha in stdout.splitlines() if linha.strip()]
     return "\n".join(linhas[-ultimas_linhas:])
+
+
+async def ler_tela_playit(ultimas_linhas: int = 10) -> str:
+    """Captura o texto atual visível no terminal da sessão tmux do Playit."""
+    return await _ler_tela_tmux(SESSAO_PLAYIT, ultimas_linhas)
+
+
+async def ler_tela_minecraft(ultimas_linhas: int = 20) -> str:
+    """Captura o texto atual visivel no console tmux do Minecraft."""
+    return await _ler_tela_tmux(SESSAO_TMUX, ultimas_linhas)
 
 
 async def _sessao_tmux_viva(nome_sessao: str) -> bool:
@@ -241,3 +252,43 @@ async def enviar_comando_console(comando: str) -> tuple[bool, str]:
         erro = stderr.strip() or f"Nao foi possivel enviar '{comando}' para a sessao tmux."
         return False, erro
     return True, ""
+
+
+_REGEX_LISTA_JOGADORES = re.compile(
+    r"There are (\d+) of a max of (\d+) players online:(.*)",
+    re.IGNORECASE,
+)
+
+
+async def listar_jogadores_online() -> tuple[bool, int, int, list[str], str]:
+    """Envia 'list' ao console do PaperMC e extrai a contagem e os nicks online."""
+    tela_antes = await ler_tela_minecraft(20)
+    sucesso, erro = await enviar_comando_console("list")
+    if not sucesso:
+        return False, 0, 0, [], erro
+
+    # Aguarda o console processar o comando 'list' e imprimir a resposta
+    ultima_correspondencia = None
+    for tentativa in range(6):
+        await asyncio.sleep(0.25)
+        tela_depois = await ler_tela_minecraft(20)
+        linhas = tela_depois.splitlines()
+
+        for linha in reversed(linhas):
+            match = _REGEX_LISTA_JOGADORES.search(linha)
+            if match:
+                ultima_correspondencia = match
+                break
+
+        # Confirma que a tela mudou apos enviar 'list' (evita ler resposta antiga)
+        if ultima_correspondencia and (tela_depois != tela_antes or tentativa >= 2):
+            break
+
+    if not ultima_correspondencia:
+        return False, 0, 0, [], "O console nao retornou a lista de jogadores a tempo."
+
+    online = int(ultima_correspondencia.group(1))
+    maximo = int(ultima_correspondencia.group(2))
+    bruto = ultima_correspondencia.group(3).strip()
+    jogadores = [nick.strip() for nick in bruto.split(",") if nick.strip()] if bruto else []
+    return True, online, maximo, jogadores, ""

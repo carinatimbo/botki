@@ -42,7 +42,7 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 * `comandos/`
   * `comum.py` — Decorador `@comando_adm` e helpers compartilhados de validação de nick e respostas de erro.
   * `geral.py` — Comandos públicos e utilitários: `/saudacao`, `/bombot`, `/help` e `/log` (ADM).
-  * `servidor.py` — Ciclo de vida e moderação em jogo: `/status`, `/iniciar`, `/parar` (ADM) e `/kick` (ADM).
+  * `servidor.py` — Ciclo de vida e moderação/consulta em jogo: `/status`, `/jogadores`, `/iniciar`, `/parar` (ADM), `/aviso` (ADM) e `/kick` (ADM).
   * `whitelist.py` — Gerenciamento da whitelist: `/whitelist`, `/add` (ADM) e `/remover` (ADM).
 * `servicos/`
   * `sistema.py` — Integração com OS, sockets, `pgrep`, `server.properties` e `tmux` (Minecraft e Playit).
@@ -57,6 +57,7 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 - `/bombot`: Resposta carinhosa de agradecimento.
 - `/help`: Lista dinamicamente todos os comandos registrados na `CommandTree`, separando comandos públicos de comandos restritos a ADM.
 - `/status`: Verifica em tempo real se o processo Java (`paper.jar`) está ativo, se a porta `25565` está aceitando conexões TCP e se o túnel Playit está realmente conectado.
+- `/jogadores`: Envia `list` para o console do PaperMC via `tmux`, lê a resposta na tela do console e exibe os jogadores online no momento.
 - `/iniciar`: Sobe o túnel Playit (caso esteja desligado, validando a tela do `tmux` até confirmar que não travou) e inicia a sessão `minecraft` no `tmux`, aguardando a porta `25565` abrir antes de avisar os jogadores.
 - `/whitelist`: Exibe os jogadores atualmente cadastrados no `whitelist.json`.
 
@@ -65,6 +66,7 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 - `/add <nick>`: Se o servidor estiver online, envia `whitelist add <nick>` diretamente no console via `tmux`. Se estiver offline, edita o `whitelist.json` diretamente (buscando o UUID oficial na API da Mojang quando `online-mode=true`, ou gerando UUID offline v3 quando `online-mode=false`). Nicks Bedrock (com prefixo `.`) são aceitos na validação de caracteres.
 - `/remover <nick>`: Se o servidor estiver online, envia `whitelist remove <nick>` via `tmux`; se estiver offline, remove o jogador diretamente do `whitelist.json`.
 - `/kick <nick> [motivo]`: Expulsa um jogador conectado enviando `kick` no console do servidor (implementado em `comandos/servidor.py`).
+- `/aviso <mensagem>`: Envia uma mensagem de aviso para todos os jogadores online no servidor executando `say [AVISO] ...` no console via `tmux`.
 - `/log [linhas]`: Retorna as últimas `N` linhas (padrão `20`, máximo `100`) do `bot.log` acompanhadas de uma captura ao vivo (`tmux capture-pane`) da tela atual do Playit, respeitando o limite de 2000 caracteres do Discord via resposta efêmera.
 
 ---

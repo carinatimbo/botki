@@ -7,6 +7,7 @@ from servicos.sistema import (
     enviar_comando_console,
     iniciar_playit,
     iniciar_sessao_minecraft,
+    listar_jogadores_online,
     playit_ativo,
     processo_java_ativo,
     servidor_pronto_para_entrar,
@@ -15,11 +16,19 @@ from servicos.sistema import (
 _lock_ciclo_vida = asyncio.Lock()
 
 
-def _sanitizar_motivo(motivo: str) -> str:
-    sem_controle = "".join(ch if ord(ch) >= 32 else " " for ch in motivo)
+def _sanitizar_texto_console(texto: str, limite: int = 150, padrao: str = "") -> str:
+    sem_controle = "".join(ch if ord(ch) >= 32 else " " for ch in texto)
     limpo = sem_controle.replace('"', "").replace("'", "")
-    limpo = " ".join(limpo.split())[:150]
-    return limpo or "Expulso pelo administrador via Discord"
+    limpo = " ".join(limpo.split())[:limite]
+    return limpo or padrao
+
+
+def _sanitizar_motivo(motivo: str) -> str:
+    return _sanitizar_texto_console(
+        motivo,
+        limite=150,
+        padrao="Expulso pelo administrador via Discord",
+    )
 
 
 def registrar_comandos_servidor(tree: app_commands.CommandTree):
@@ -217,3 +226,74 @@ def registrar_comandos_servidor(tree: app_commands.CommandTree):
 
         log(f"Comando '{comando_mc}' enviado com sucesso.")
         await interaction.response.send_message(f"Mandei kickar **{nick}** do servidor! (Motivo: *{motivo_limpo}*)")
+
+    @tree.command(name="jogadores", description="Lista quem tá online agora no servidor")
+    async def jogadores(interaction: discord.Interaction):
+        log(f"Comando /jogadores solicitado por {interaction.user}")
+
+        if not await processo_java_ativo():
+            log("Tentativa de /jogadores ignorada: servidor esta offline.")
+            await interaction.response.send_message("O servidor tá offline, não tem ninguém jogando agora =(")
+            return
+
+        if not await servidor_pronto_para_entrar():
+            log("Tentativa de /jogadores ignorada: servidor ainda esta carregando.")
+            await interaction.response.send_message(
+                "O servidor ainda tá **CARREGANDO**! Espera só um pouquim pra eu ver quem tá online."
+            )
+            return
+
+        await interaction.response.defer()
+        sucesso, online, maximo, lista_jogadores, erro = await listar_jogadores_online()
+
+        if not sucesso:
+            log(f"Falha ao listar jogadores: {erro}", "ERRO")
+            await responder_erro_admin(interaction, "Não consegui ver quem tá jogando agora =(.")
+            return
+
+        if online == 0 or not lista_jogadores:
+            await interaction.followup.send(f"Não tem ninguém jogando agora (`0/{maximo}` online). Bora entrar lá!")
+            return
+
+        nicks_formatados = "\n".join(f"• `{nick}`" for nick in sorted(lista_jogadores, key=str.lower))
+        mensagem = f"**Galera jogando agora ({online}/{maximo}):**\n{nicks_formatados}"
+        if len(mensagem) > 1950:
+            mensagem = mensagem[:1950] + "\n... *(lista truncada)*"
+
+        await interaction.followup.send(mensagem)
+
+    @tree.command(name="aviso", description="Envia uma mensagem de aviso no chat para todos os jogadores online")
+    @app_commands.describe(mensagem="Mensagem que vai aparecer no chat do servidor")
+    @comando_adm
+    async def aviso(interaction: discord.Interaction, mensagem: str):
+        mensagem_limpa = _sanitizar_texto_console(mensagem, limite=200)
+        log(f"Comando /aviso '{mensagem_limpa}' solicitado por {interaction.user}")
+
+        if not mensagem_limpa:
+            await interaction.response.send_message(
+                "Escreve alguma mensagem válida pro pessoal ver no jogo né =P",
+                ephemeral=True,
+            )
+            return
+
+        if not await processo_java_ativo():
+            log("Tentativa de /aviso ignorada: servidor esta offline.")
+            await interaction.response.send_message("O servidor tá offline, não tem ninguém online pra ver o aviso!")
+            return
+
+        if not await servidor_pronto_para_entrar():
+            log("Tentativa de /aviso ignorada: servidor ainda esta carregando.")
+            await interaction.response.send_message(
+                "O servidor ainda tá **CARREGANDO**, espera ele abrir antes de mandar aviso!"
+            )
+            return
+
+        comando_mc = f"say [AVISO] {mensagem_limpa}"
+        sucesso, erro_detalhe = await enviar_comando_console(comando_mc)
+        if not sucesso:
+            log(f"Falha ao enviar aviso no tmux: {erro_detalhe}", "ERRO")
+            await responder_erro_admin(interaction, "Não consegui mandar o aviso pro console do servidor =(.")
+            return
+
+        log(f"Aviso enviado com sucesso para o servidor: '{mensagem_limpa}'.")
+        await interaction.response.send_message(f"Aviso enviado pra galera no servidor: *{mensagem_limpa}*")

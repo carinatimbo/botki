@@ -37,7 +37,7 @@ botki/
 └── comandos/
     ├── comum.py                  # Decorador de ADM e helpers compartilhados de validação/resposta
     ├── geral.py                  # /saudacao, /bombot, /help, /log
-    ├── servidor.py               # /iniciar, /parar, /status, /kick
+    ├── servidor.py               # /iniciar, /parar, /status, /jogadores, /aviso, /kick
     └── whitelist.py              # /whitelist, /add, /remover
 ```
 
@@ -48,6 +48,7 @@ botki/
 ### Para todos os jogadores
 * **`/iniciar`** — Liga o túnel do Playit e inicia o servidor do Minecraft, avisando no chat quando estiver pronto para entrar (ou religa apenas o Playit se o Minecraft já estiver rodando).
 * **`/status`** — Mostra se o servidor está online, carregando ou offline, além do status do túnel do Playit.
+* **`/jogadores`** — Lista os jogadores que estão online no momento no servidor.
 * **`/whitelist`** — Lista todos os jogadores autorizados na whitelist.
 * **`/help`** — Exibe todos os comandos disponíveis no chat.
 * **`/saudacao`** / **`/bombot`** — Interações rápidas com o bot.
@@ -57,6 +58,7 @@ botki/
 * **`/add <nick>`** — Adiciona um jogador (Java ou Bedrock) na whitelist.
 * **`/remover <nick>`** — Remove um jogador da whitelist.
 * **`/kick <nick> [motivo]`** — Expulsa um jogador que esteja online no momento.
+* **`/aviso <mensagem>`** — Envia uma mensagem de aviso no chat para todos os jogadores online no servidor.
 * **`/log [linhas]`** — Exibe as últimas linhas do `bot.log` e a tela ao vivo do Playit no `tmux` (resposta efêmera).
 
 ---
