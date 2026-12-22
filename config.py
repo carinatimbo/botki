@@ -2,8 +2,10 @@ import logging
 import os
 import re
 import sys
+from datetime import time as dt_time, timezone, tzinfo
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dotenv import load_dotenv
 
 # Carrega as variáveis do arquivo .env na raiz do projeto
@@ -11,17 +13,66 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 _ERROS_CONFIG: list[str] = []
+_ERROS_BACKUP: list[str] = []
 
 
-def _ler_int_env(nome: str, padrao: int | None = None) -> int | None:
+def _ler_int_env(nome: str, padrao: int | None = None, erros: list[str] | None = None) -> int | None:
     valor = os.getenv(nome)
     if valor is None or not valor.strip():
         return padrao
     try:
         return int(valor.strip())
     except ValueError:
-        _ERROS_CONFIG.append(f"Variavel {nome} invalida ('{valor}'): deve ser um numero inteiro.")
+        (erros if erros is not None else _ERROS_CONFIG).append(
+            f"Variavel {nome} invalida ('{valor}'): deve ser um numero inteiro."
+        )
         return padrao
+
+
+def _ler_bool_env(nome: str, padrao: bool = False) -> bool:
+    valor = os.getenv(nome)
+    if valor is None or not valor.strip():
+        return padrao
+    return valor.strip().lower() in ("1", "true", "sim", "yes", "on")
+
+
+_REGEX_HORARIO = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?$|^(\d{1,2}):(\d{2})$", re.IGNORECASE)
+
+
+def parse_horario(texto: str) -> tuple[int, int] | None:
+    """Converte horarios como '04:00', '3:00', '03:00AM', '11:30 PM' ou '4am' em (hora, minuto)."""
+    match = _REGEX_HORARIO.fullmatch(texto.strip())
+    if not match:
+        return None
+
+    if match.group(3):  # Formato 12h com AM/PM
+        hora = int(match.group(1))
+        minuto = int(match.group(2) or 0)
+        if not 1 <= hora <= 12 or not 0 <= minuto <= 59:
+            return None
+        periodo = match.group(3).lower()
+        if periodo == "a":
+            hora = 0 if hora == 12 else hora
+        else:
+            hora = 12 if hora == 12 else hora + 12
+        return hora, minuto
+
+    hora = int(match.group(4))  # Formato 24h
+    minuto = int(match.group(5))
+    if not 0 <= hora <= 23 or not 0 <= minuto <= 59:
+        return None
+    return hora, minuto
+
+
+def _ler_fuso_env(nome: str, padrao: str) -> tzinfo:
+    nome_fuso = (os.getenv(nome) or padrao).strip() or padrao
+    try:
+        return ZoneInfo(nome_fuso)
+    except (ZoneInfoNotFoundError, ValueError):
+        _ERROS_BACKUP.append(
+            f"Variavel {nome} invalida ('{nome_fuso}'): fuso nao encontrado (instale o pacote tzdata). Usando UTC."
+        )
+        return timezone.utc
 
 
 DISCORD_TOKEN = (os.getenv("DISCORD_TOKEN") or "").strip()
@@ -38,7 +89,30 @@ TIMEOUT_INICIAR_MC = 120
 TIMEOUT_PARAR_MC = 60
 TIMEOUT_PLAYIT = 30
 ARQUIVO_LOG = BASE_DIR / "bot.log"
+ARQUIVO_LOG_BACKUP = BASE_DIR / "backup.log"
 MSG_CONTATO_ADMIN = f"Pede pro {NOME_ADMIN} olhar os logs."
+
+# --- Backup automatico (rclone + Google Drive) ---
+BACKUP_ATIVO = _ler_bool_env("BACKUP_ATIVO", padrao=False)
+BACKUP_FUSO = _ler_fuso_env("BACKUP_FUSO", "America/Sao_Paulo")
+BACKUP_HORARIO_TEXTO = (os.getenv("BACKUP_HORARIO") or "04:00").strip() or "04:00"
+_horario_backup = parse_horario(BACKUP_HORARIO_TEXTO)
+if _horario_backup is None:
+    _ERROS_BACKUP.append(
+        f"Variavel BACKUP_HORARIO invalida ('{BACKUP_HORARIO_TEXTO}'). Use formatos como 04:00, 3:00, 03:00AM ou 11:30 PM."
+    )
+    _horario_backup = (4, 0)
+BACKUP_HORARIO = dt_time(hour=_horario_backup[0], minute=_horario_backup[1], tzinfo=BACKUP_FUSO)
+BACKUP_TIMEOUT_MINUTOS = _ler_int_env("BACKUP_TIMEOUT_MINUTOS", padrao=60, erros=_ERROS_BACKUP) or 60
+BACKUP_RETENCAO_DIAS = _ler_int_env("BACKUP_RETENCAO_DIAS", padrao=7, erros=_ERROS_BACKUP) or 7
+RCLONE_REMOTE = (os.getenv("RCLONE_REMOTE") or "gdrive").strip().rstrip(":") or "gdrive"
+BACKUP_DESTINO_DRIVE = (os.getenv("BACKUP_DESTINO_DRIVE") or "Backups-Minecraft").strip() or "Backups-Minecraft"
+if BACKUP_TIMEOUT_MINUTOS <= 0:
+    _ERROS_BACKUP.append("Variavel BACKUP_TIMEOUT_MINUTOS deve ser maior que zero.")
+    BACKUP_TIMEOUT_MINUTOS = 60
+if BACKUP_RETENCAO_DIAS <= 0:
+    _ERROS_BACKUP.append("Variavel BACKUP_RETENCAO_DIAS deve ser maior que zero.")
+    BACKUP_RETENCAO_DIAS = 7
 
 _REGEX_NICK_ASCII = re.compile(r"^\.?[A-Za-z0-9_]{1,16}$")
 
@@ -85,6 +159,8 @@ def validar_config() -> list[str]:
         erros.append("Variavel PASTA_SERVIDOR nao pode ficar vazia.")
     if not COMANDO_PLAYIT:
         erros.append("Variavel COMANDO_PLAYIT nao pode ficar vazia.")
+    if BACKUP_ATIVO:
+        erros.extend(_ERROS_BACKUP)
     return erros
 
 

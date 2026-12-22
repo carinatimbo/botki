@@ -36,16 +36,19 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 * `bot.py` — Ponto de entrada: inicializa o `Client`, `CommandTree`, registra módulos e sincroniza comandos slash.
 * `config.py` — Carrega `.env`, define constantes (`SESSAO_TMUX`, `SESSAO_PLAYIT`, `ARQUIVO_LOG`, etc.), função `log()` (console + `bot.log`) e sanitização `nick_valido()`.
 * `start.sh` — Script de inicialização compatível com Termux (com `venv`) e Linux/Docker (sem `venv`) via `tmux`.
-* `requirements.txt` — Dependências (`discord.py`, `python-dotenv`).
+* `requirements.txt` — Dependências (`discord.py`, `python-dotenv`, `tzdata`).
 * `.env` — Variáveis de ambiente locais (não versionado).
 * `bot.log` — Arquivo de log gerado automaticamente pelo Python (não versionado).
+* `backup.log` — Log do último backup (recriado a cada execução, não versionado).
 * `comandos/`
-  * `comum.py` — Decorador `@comando_adm` e helpers compartilhados de validação de nick e respostas de erro.
+  * `comum.py` — Decorador `@comando_adm` e helpers compartilhados de validação de nick, respostas de erro, leitura das últimas linhas de arquivo e truncamento seguro de 2000 caracteres.
+  * `backup.py` — `/backup` (ADM): status, horário e log do último backup.
   * `geral.py` — Comandos públicos e utilitários: `/saudacao`, `/bombot`, `/help` e `/log` (ADM).
   * `servidor.py` — Ciclo de vida e moderação/consulta em jogo: `/status`, `/jogadores`, `/iniciar`, `/parar` (ADM), `/aviso` (ADM) e `/kick` (ADM).
   * `whitelist.py` — Gerenciamento da whitelist: `/whitelist`, `/add` (ADM) e `/remover` (ADM).
 * `servicos/`
-  * `sistema.py` — Integração com OS, sockets, `pgrep`, `server.properties` e `tmux` (Minecraft e Playit).
+  * `sistema.py` — Integração com OS, sockets, `pgrep`, `server.properties` e `tmux` (Minecraft e Playit). Também concentra o `LOCK_CICLO_VIDA` (compartilhado por `/iniciar`, `/parar` e backup), `parar_minecraft()` e `aguardar_minecraft_pronto()`.
+  * `backup_service.py` — Fluxo de backup: contagem regressiva no chat, parada segura, compactação (`tar`), upload e retenção (`rclone`), timeout global, `backup.log` e religamento do servidor.
   * `whitelist_service.py` — Leitura/escrita direta de `whitelist.json`, geração de UUID offline e consulta à API da Mojang.
 
 ---
@@ -68,6 +71,13 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 - `/kick <nick> [motivo]`: Expulsa um jogador conectado enviando `kick` no console do servidor (implementado em `comandos/servidor.py`).
 - `/aviso <mensagem>`: Envia uma mensagem de aviso para todos os jogadores online no servidor executando `say [AVISO] ...` no console via `tmux`.
 - `/log [linhas]`: Retorna as últimas `N` linhas (padrão `20`, máximo `100`) do `bot.log` acompanhadas de uma captura ao vivo (`tmux capture-pane`) da tela atual do Playit, respeitando o limite de 2000 caracteres do Discord via resposta efêmera.
+- `/backup`: Mostra o status (`SUCESSO`, `FALHA` com motivo, `EM ANDAMENTO` ou `INTERROMPIDO`), horários, duração, tamanho e o conteúdo do `backup.log` do último backup (resposta efêmera).
+
+### Backup Automático (opcional, `BACKUP_ATIVO=true`)
+- Agendado com `discord.ext.tasks.loop(time=...)` no horário `BACKUP_HORARIO` (fuso `BACKUP_FUSO`).
+- Se o servidor estiver online: contagem regressiva no chat (5 min, 1 min, 10s), parada segura e religamento ao final. Se estava offline, permanece offline.
+- Compacta `PASTA_SERVIDOR` em `.tar.gz` temporário (exclui `cache/`, `libraries/`, `versions/`, `logs/*.gz`, `*.tmp` e `session.lock`), envia com `rclone copy` e aplica retenção com `rclone delete --min-age` (apenas arquivos `backup-tribu-ki-*.tar.gz`).
+- Todo o ciclo é limitado por `BACKUP_TIMEOUT_MINUTOS`; ao estourar, os subprocessos `tar`/`rclone` são encerrados, o temporário é apagado e o servidor é religado se estava online.
 
 ---
 
@@ -76,6 +86,12 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 - `PASTA_SERVIDOR`: Caminho absoluto da pasta onde está o `paper.jar` e o `start.sh` do Minecraft.
 - `COMANDO_PLAYIT`: Comando completo para iniciar o Playit no ambiente hospedeiro.
 - `CARGO_ADMIN_ID`: ID numérico do cargo no Discord autorizado a rodar comandos restritos.
+- `NOME_ADMIN` (opcional): Nome exibido nas mensagens de erro (padrão `Frank`).
+- `DISCORD_GUILD_ID` (opcional): Sincroniza os comandos slash instantaneamente em um servidor de testes.
+- `BACKUP_ATIVO` (opcional, padrão `false`): Liga o backup automático diário.
+- `BACKUP_HORARIO` (padrão `04:00`): Aceita `04:00`, `3:00`, `03:00AM`, `03:00 AM`, `11:30PM`, `4am`.
+- `BACKUP_FUSO` (padrão `America/Sao_Paulo`): Fuso do agendamento e dos horários do `backup.log`.
+- `BACKUP_TIMEOUT_MINUTOS` (padrão `60`), `BACKUP_RETENCAO_DIAS` (padrão `7`), `RCLONE_REMOTE` (padrão `gdrive`) e `BACKUP_DESTINO_DRIVE` (padrão `Backups-Minecraft`).
 
 ---
 
