@@ -7,9 +7,14 @@ from config import (
     PORTA_MINECRAFT,
     SESSAO_PLAYIT,
     SESSAO_TMUX,
+    TIMEOUT_INICIAR_MC,
+    TIMEOUT_PARAR_MC,
     TIMEOUT_PLAYIT,
     log,
 )
+
+# Lock compartilhado que impede /iniciar, /parar e backup de rodarem ao mesmo tempo
+LOCK_CICLO_VIDA = asyncio.Lock()
 
 _SINAIS_ERRO_PLAYIT = (
     "playitd error:",
@@ -34,8 +39,12 @@ _SINAIS_ONLINE_PLAYIT = (
 )
 
 
-async def _executar_comando(*args: str, timeout: float = 10.0) -> tuple[int, str, str]:
-    """Executa um comando externo sem bloquear o event loop."""
+async def _executar_comando(*args: str, timeout: float | None = 10.0) -> tuple[int, str, str]:
+    """Executa um comando externo sem bloquear o event loop.
+
+    Use timeout=None para processos longos (ex.: tar/rclone) controlados por um timeout externo.
+    Se a corrotina for cancelada (ex.: asyncio.wait_for externo estourou), o subprocesso e encerrado.
+    """
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -52,6 +61,12 @@ async def _executar_comando(*args: str, timeout: float = 10.0) -> tuple[int, str
         proc.kill()
         await proc.wait()
         return 124, "", f"Tempo esgotado ao executar '{args[0]}'."
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            log(f"Encerrando subprocesso '{args[0]}' (PID {proc.pid}) apos cancelamento.", "AVISO")
+            proc.kill()
+            await proc.wait()
+        raise
 
     return (
         proc.returncode if proc.returncode is not None else 1,
@@ -237,6 +252,53 @@ async def iniciar_sessao_minecraft() -> tuple[bool, str]:
         log(f"Falha ao executar tmux: {erro_detalhe}", "ERRO")
         return False, erro_detalhe
     return True, ""
+
+
+async def parar_minecraft(timeout: int = TIMEOUT_PARAR_MC) -> tuple[str, str, int]:
+    """Envia 'stop' ao console e aguarda o processo Java encerrar.
+
+    Retorna (resultado, erro, segundos), onde resultado e 'parado', 'falha_envio' ou 'timeout'.
+    """
+    if not await processo_java_ativo():
+        return "parado", "", 0
+
+    log(f"Enviando comando 'stop' para a sessao tmux '{SESSAO_TMUX}'...")
+    sucesso, erro = await enviar_comando_console("stop")
+    if not sucesso:
+        log(f"Falha ao enviar 'stop' no tmux: {erro}", "ERRO")
+        return "falha_envio", erro, 0
+
+    for segundo in range(0, timeout, 2):
+        await asyncio.sleep(2)
+        if not await processo_java_ativo():
+            log(f"Servidor encerrado com seguranca (levou ~{segundo + 2}s).")
+            return "parado", "", segundo + 2
+
+    log(f"Timeout: o processo Java ainda nao encerrou apos {timeout}s do comando 'stop'.", "ERRO")
+    return "timeout", f"O processo Java nao encerrou em {timeout}s.", timeout
+
+
+async def aguardar_minecraft_pronto(timeout: int = TIMEOUT_INICIAR_MC) -> tuple[str, int]:
+    """Aguarda o servidor abrir a porta apos iniciar a sessao tmux.
+
+    Retorna (resultado, segundos), onde resultado e 'pronto', 'caiu' ou 'timeout'.
+    """
+    await asyncio.sleep(2)
+
+    intervalo = 2
+    for segundo in range(0, timeout, intervalo):
+        if not await processo_java_ativo():
+            log("O processo Java encerrou inesperadamente durante a inicializacao.", "ERRO")
+            return "caiu", segundo + 2
+
+        if await servidor_pronto_para_entrar():
+            log(f"Servidor pronto e aceitando conexoes (levou ~{segundo + 2}s).")
+            return "pronto", segundo + 2
+
+        await asyncio.sleep(intervalo)
+
+    log(f"Timeout: o servidor demorou mais de {timeout}s para abrir a porta.", "ERRO")
+    return "timeout", timeout
 
 
 async def enviar_comando_console(comando: str) -> tuple[bool, str]:

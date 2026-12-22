@@ -2,7 +2,11 @@ import shutil
 import sys
 import discord
 from discord import app_commands
+from discord.ext import tasks
 from config import (
+    BACKUP_ATIVO,
+    BACKUP_FUSO,
+    BACKUP_HORARIO,
     DISCORD_GUILD_ID,
     DISCORD_TOKEN,
     MSG_CONTATO_ADMIN,
@@ -10,11 +14,22 @@ from config import (
     log,
     validar_config,
 )
+from comandos.backup import registrar_comandos_backup
 from comandos.geral import registrar_comandos_gerais
 from comandos.servidor import registrar_comandos_servidor
 from comandos.whitelist import registrar_comandos_whitelist
+from servicos.backup_service import executar_backup, rclone_disponivel
 
 intents = discord.Intents.default()
+
+
+@tasks.loop(time=BACKUP_HORARIO)
+async def  tarefa_backup_diario():
+    try:
+        await executar_backup(origem="automatico")
+    except Exception as e:
+        # Nunca deixa a excecao escapar, senao o tasks.loop para de agendar os proximos dias
+        log(f"[BACKUP] Erro inesperado na tarefa agendada: {e}", "ERRO")
 
 
 class BotKi(discord.Client):
@@ -33,6 +48,15 @@ class BotKi(discord.Client):
             await self.tree.sync()
         log("Comandos slash sincronizados com sucesso.")
 
+        if BACKUP_ATIVO:
+            if not tarefa_backup_diario.is_running():
+                tarefa_backup_diario.start()
+            log(f"Backup automatico agendado diariamente para {BACKUP_HORARIO.strftime('%H:%M')} ({BACKUP_FUSO}).")
+            if not rclone_disponivel():
+                log("Backup ativo, mas o 'rclone' nao foi encontrado no PATH. Os backups vao falhar.", "AVISO")
+        else:
+            log("Backup automatico desativado (BACKUP_ATIVO=false).")
+
 
 bot = BotKi()
 
@@ -40,6 +64,7 @@ bot = BotKi()
 registrar_comandos_gerais(bot.tree)
 registrar_comandos_servidor(bot.tree)
 registrar_comandos_whitelist(bot.tree)
+registrar_comandos_backup(bot.tree)
 
 
 @bot.event

@@ -1,19 +1,29 @@
 import asyncio
 import discord
 from discord import app_commands
-from config import SESSAO_TMUX, TIMEOUT_INICIAR_MC, TIMEOUT_PARAR_MC, log
+from config import SESSAO_TMUX, log
 from comandos.comum import comando_adm, responder_erro_admin, validar_nick_ou_responder
+from servicos.backup_service import backup_em_andamento
 from servicos.sistema import (
+    LOCK_CICLO_VIDA,
+    aguardar_minecraft_pronto,
     enviar_comando_console,
     iniciar_playit,
     iniciar_sessao_minecraft,
     listar_jogadores_online,
+    parar_minecraft,
     playit_ativo,
     processo_java_ativo,
     servidor_pronto_para_entrar,
 )
 
-_lock_ciclo_vida = asyncio.Lock()
+
+async def _avisar_ocupado(interaction: discord.Interaction) -> None:
+    if backup_em_andamento():
+        mensagem = "Tô fazendo o backup do servidor agora! Espera terminar que já já ele volta =D"
+    else:
+        mensagem = "Já tem uma operação de ligar ou desligar o servidor acontecendo agora, espera só um pouquim!"
+    await interaction.response.send_message(mensagem, ephemeral=True)
 
 
 def _sanitizar_texto_console(texto: str, limite: int = 150, padrao: str = "") -> str:
@@ -36,14 +46,11 @@ def registrar_comandos_servidor(tree: app_commands.CommandTree):
     async def iniciar(interaction: discord.Interaction):
         log(f"Comando /iniciar solicitado por {interaction.user}")
 
-        if _lock_ciclo_vida.locked():
-            await interaction.response.send_message(
-                "Já tem uma operação de ligar ou desligar o servidor acontecendo agora, espera só um pouquim!",
-                ephemeral=True,
-            )
+        if LOCK_CICLO_VIDA.locked():
+            await _avisar_ocupado(interaction)
             return
 
-        async with _lock_ciclo_vida:
+        async with LOCK_CICLO_VIDA:
             java_ativo, mc_pronto, tunnel_on = await asyncio.gather(
                 processo_java_ativo(),
                 servidor_pronto_para_entrar(),
@@ -95,46 +102,32 @@ def registrar_comandos_servidor(tree: app_commands.CommandTree):
                 await responder_erro_admin(interaction, "Não foi possível iniciar o servidor.")
                 return
 
-            await asyncio.sleep(2)
+            resultado, tempo_total = await aguardar_minecraft_pronto()
 
-            intervalo = 2
-            for segundo in range(0, TIMEOUT_INICIAR_MC, intervalo):
-                if not await processo_java_ativo():
-                    log("O processo Java encerrou inesperadamente durante a inicializacao.", "ERRO")
-                    await responder_erro_admin(
-                        interaction,
-                        "O servidor fechou sozinho quando tava abrindo, não sei porque =(.",
-                    )
-                    return
-
-                if await servidor_pronto_para_entrar():
-                    tempo_total = segundo + 2
-                    log(f"Servidor pronto e aceitando conexoes (levou ~{tempo_total}s).")
-                    await interaction.followup.send(
-                        f"Servidor **ONLINE** e pronto para jogar, divirta-se =D! (Iniciado em ~{tempo_total}s)"
-                    )
-                    return
-
-                await asyncio.sleep(intervalo)
-
-            log(f"Timeout: o servidor demorou mais de {TIMEOUT_INICIAR_MC}s para abrir a porta.", "ERRO")
-            await interaction.followup.send(
-                "O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ver se deu certo."
-            )
+            if resultado == "caiu":
+                await responder_erro_admin(
+                    interaction,
+                    "O servidor fechou sozinho quando tava abrindo, não sei porque =(.",
+                )
+            elif resultado == "pronto":
+                await interaction.followup.send(
+                    f"Servidor **ONLINE** e pronto para jogar, divirta-se =D! (Iniciado em ~{tempo_total}s)"
+                )
+            else:
+                await interaction.followup.send(
+                    "O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ver se deu certo."
+                )
 
     @tree.command(name="parar", description="Desliga o servidor do Minecraft")
     @comando_adm
     async def parar(interaction: discord.Interaction):
         log(f"Comando /parar solicitado por {interaction.user}")
 
-        if _lock_ciclo_vida.locked():
-            await interaction.response.send_message(
-                "Já tem uma operação de ligar ou desligar o servidor acontecendo agora, espera terminar e tenta de novo!",
-                ephemeral=True,
-            )
+        if LOCK_CICLO_VIDA.locked():
+            await _avisar_ocupado(interaction)
             return
 
-        async with _lock_ciclo_vida:
+        async with LOCK_CICLO_VIDA:
             if not await processo_java_ativo():
                 log("Tentativa de parada ignorada: servidor ja esta offline.")
                 await interaction.response.send_message("O servidor já tá desligado!")
@@ -143,28 +136,19 @@ def registrar_comandos_servidor(tree: app_commands.CommandTree):
             await interaction.response.send_message(
                 "Salvando o mundo e desligando o servidor... Espera um pouquim pra garantir que fechou direitinho."
             )
-            log(f"Enviando comando 'stop' para a sessao tmux '{SESSAO_TMUX}'...")
 
-            sucesso, erro_detalhe = await enviar_comando_console("stop")
-            if not sucesso:
-                log(f"Falha ao enviar 'stop' no tmux: {erro_detalhe}", "ERRO")
+            resultado, _, _ = await parar_minecraft()
+            if resultado == "parado":
+                await interaction.followup.send("Servidor **OFFLINE**! Mundo salvo e tudo desligado com segurança =D")
+            elif resultado == "timeout":
+                await interaction.followup.send(
+                    "Mandei o comando pra desligar, mas ele tá demorando mais que o normal pra fechar. Dá uma olhada com `/status` daqui a pouco."
+                )
+            else:
                 await responder_erro_admin(
                     interaction,
                     "Não consegui mandar o comando de desligar pro console =(.",
                 )
-                return
-
-            for segundo in range(0, TIMEOUT_PARAR_MC, 2):
-                await asyncio.sleep(2)
-                if not await processo_java_ativo():
-                    log(f"Servidor encerrado com seguranca (levou ~{segundo + 2}s).")
-                    await interaction.followup.send("Servidor **OFFLINE**! Mundo salvo e tudo desligado com segurança =D")
-                    return
-
-            log(f"Timeout: o processo Java ainda nao encerrou apos {TIMEOUT_PARAR_MC}s do comando 'stop'.", "ERRO")
-            await interaction.followup.send(
-                "Mandei o comando pra desligar, mas ele tá demorando mais que o normal pra fechar. Dá uma olhada com `/status` daqui a pouco."
-            )
 
     @tree.command(name="status", description="Verifica se o servidor do Minecraft e o Playit estão online")
     async def status(interaction: discord.Interaction):

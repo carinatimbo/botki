@@ -19,6 +19,10 @@ O BotKi opera como uma ponte entre o Discord e as sessões em segundo plano (`tm
 * **Whitelist Híbrida (Online e Offline):**
   * Com o servidor **online**, envia `whitelist add/remove` direto no console do Paper via `tmux`.
   * Com o servidor **offline**, edita o `whitelist.json` diretamente, calculando o UUID offline (`OfflinePlayer:<nick>`) ou consultando a API da Mojang conforme o `online-mode` do `server.properties`.
+* **Backup Automático (opcional):**
+  * Todo dia no horário configurado, avisa os jogadores no chat (5 min antes), desliga o servidor com segurança, compacta a pasta em `.tar.gz` e envia para o Google Drive via `rclone`.
+  * Remove backups antigos do Drive conforme a retenção configurada e religa o servidor se ele estava online antes.
+  * O resultado do último backup fica em `backup.log` e pode ser consultado com `/backup`.
 
 ---
 
@@ -29,13 +33,15 @@ botki/
 ├── bot.py                        # Ponto de entrada: inicializa o bot, sincroniza comandos e trata erros
 ├── config.py                     # Carrega variáveis do .env, logs rotativos e validação de nicks
 ├── start.sh                      # Script de inicialização no tmux (abre o console do bot automaticamente)
-├── requirements.txt              # Dependências Python (discord.py, python-dotenv)
+├── requirements.txt              # Dependências Python (discord.py, python-dotenv, tzdata)
 ├── .env.example                  # Modelo de variáveis de ambiente
 ├── servicos/
 │   ├── sistema.py                # Controle assíncrono de processos (pgrep), porta 25565, tmux e server.properties
+│   ├── backup_service.py         # Backup: compactação (tar), upload/retenção (rclone), timeout e backup.log
 │   └── whitelist_service.py      # Manipulação atômica do whitelist.json e geração/consulta assíncrona de UUID
 └── comandos/
     ├── comum.py                  # Decorador de ADM e helpers compartilhados de validação/resposta
+    ├── backup.py                 # /backup
     ├── geral.py                  # /saudacao, /bombot, /help, /log
     ├── servidor.py               # /iniciar, /parar, /status, /jogadores, /aviso, /kick
     └── whitelist.py              # /whitelist, /add, /remover
@@ -60,6 +66,7 @@ botki/
 * **`/kick <nick> [motivo]`** — Expulsa um jogador que esteja online no momento.
 * **`/aviso <mensagem>`** — Envia uma mensagem de aviso no chat para todos os jogadores online no servidor.
 * **`/log [linhas]`** — Exibe as últimas linhas do `bot.log` e a tela ao vivo do Playit no `tmux` (resposta efêmera).
+* **`/backup`** — Mostra se o último backup deu certo ou falhou, o horário e o conteúdo do `backup.log` (resposta efêmera).
 
 ---
 
@@ -120,6 +127,33 @@ chmod +x start.sh
 ```
 
 O comando já inicia o bot em segundo plano e abre o console ao vivo.
+
+### 6. (Opcional) Configurar o backup automático no Google Drive
+1. Instale o `rclone` no Termux:
+   ```bash
+   pkg install -y rclone
+   ```
+2. Configure o acesso ao Google Drive (crie um remote, por exemplo `gdrive`):
+   ```bash
+   rclone config
+   ```
+3. Teste o acesso:
+   ```bash
+   rclone lsd gdrive:
+   ```
+4. Ative no `.env` (veja todas as opções no `.env.example`):
+   ```env
+   BACKUP_ATIVO=true
+   BACKUP_HORARIO=04:00
+   BACKUP_FUSO=America/Sao_Paulo
+   RCLONE_REMOTE=gdrive
+   BACKUP_DESTINO_DRIVE=Backups-Minecraft
+   BACKUP_RETENCAO_DIAS=7
+   BACKUP_TIMEOUT_MINUTOS=60
+   ```
+5. Reinicie o bot. No log de inicialização deve aparecer `Backup automatico agendado diariamente para 04:00`.
+
+*(Os arquivos `cache/`, `libraries/`, `versions/`, `logs/*.gz`, `*.tmp` e `session.lock` ficam fora do backup. O `.tar.gz` é gerado na pasta temporária e apagado do celular logo depois do envio.)*
 
 ---
 
