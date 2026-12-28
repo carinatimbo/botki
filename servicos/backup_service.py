@@ -21,8 +21,11 @@ from servicos.sistema import (
     enviar_comando_console,
     iniciar_playit,
     iniciar_sessao_minecraft,
+    listar_pids_java,
     parar_minecraft,
     processo_java_ativo,
+    sessao_minecraft_viva,
+    servidor_pronto_para_entrar,
 )
 
 PREFIXO_ARQUIVO = "backup-tribu-ki-"
@@ -206,7 +209,21 @@ async def _fluxo_backup(estado: dict) -> None:
     _registrar(f"Servidor estava {'ONLINE' if estado['estava_online'] else 'OFFLINE'} no inicio do backup.")
 
     if estado["estava_online"]:
-        await _contagem_regressiva()
+        if not await sessao_minecraft_viva():
+            pids_txt = ", ".join(str(pid) for pid, _ in await listar_pids_java()) or "desconhecido"
+            raise ErroBackup(
+                f"Processo Java detectado fora da sessao tmux 'minecraft' (PIDs: {pids_txt}). "
+                "Nao e possivel desligar com seguranca."
+            )
+
+        if await servidor_pronto_para_entrar():
+            await _contagem_regressiva()
+        else:
+            _registrar(
+                "Servidor nao esta aceitando conexoes na porta; pulando contagem regressiva e tentando parar.",
+                "AVISO",
+            )
+
         resultado, erro, segundos = await parar_minecraft()
         if resultado != "parado":
             raise ErroBackup(f"Nao foi possivel desligar o servidor com seguranca: {erro}")
@@ -229,8 +246,21 @@ async def _religar_servidor() -> str:
         _registrar(f"Nao foi possivel religar o Playit: {erro_playit}", "AVISO")
 
     if await processo_java_ativo():
-        _registrar("O processo Java ainda esta ativo; nao e necessario iniciar o Minecraft.", "AVISO")
-        return "SUCESSO" if sucesso_playit else "FALHA"
+        if await servidor_pronto_para_entrar():
+            _registrar("O processo Java ainda esta ativo e aceitando conexoes; nao e necessario iniciar o Minecraft.", "AVISO")
+            return "SUCESSO" if sucesso_playit else "FALHA"
+
+        _registrar(
+            "Processo Java ainda ativo, mas a porta ja fechou (encerramento em andamento). Aguardando ate 60s para religar...",
+            "AVISO",
+        )
+        for _ in range(30):
+            await asyncio.sleep(2)
+            if not await processo_java_ativo():
+                break
+        else:
+            _registrar("Processo Java nao encerrou apos aguardar mais 60s; abortando religamento.", "ERRO")
+            return "FALHA"
 
     sucesso_mc, erro_mc = await iniciar_sessao_minecraft()
     if not sucesso_mc:

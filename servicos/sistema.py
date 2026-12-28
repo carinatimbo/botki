@@ -89,9 +89,25 @@ def servidor_online_mode() -> bool:
     return True
 
 
+async def listar_pids_java() -> list[tuple[int, str]]:
+    """Retorna lista de (pid, cmdline) de processos reais 'java' executando paper.jar."""
+    rc, stdout, _ = await _executar_comando("pgrep", "-a", "-x", "java")
+    if rc != 0:
+        return []
+
+    encontrados: list[tuple[int, str]] = []
+    for linha in stdout.splitlines():
+        partes = linha.strip().split(maxsplit=1)
+        if len(partes) < 2:
+            continue
+        pid_str, cmdline = partes
+        if "paper.jar" in cmdline.lower() and pid_str.isdigit():
+            encontrados.append((int(pid_str), cmdline))
+    return encontrados
+
+
 async def processo_java_ativo() -> bool:
-    rc, _, _ = await _executar_comando("pgrep", "-f", r"java.*paper\.jar")
-    return rc == 0
+    return bool(await listar_pids_java())
 
 
 async def servidor_pronto_para_entrar(porta: int = PORTA_MINECRAFT) -> bool:
@@ -134,24 +150,52 @@ async def ler_tela_minecraft(ultimas_linhas: int = 20) -> str:
     return await _ler_tela_tmux(SESSAO_TMUX, ultimas_linhas)
 
 
-async def _sessao_tmux_viva(nome_sessao: str) -> bool:
-    rc_has, _, _ = await _executar_comando("tmux", "has-session", "-t", nome_sessao)
-    if rc_has != 0:
-        return False
-
-    rc_panes, stdout, _ = await _executar_comando(
+async def _listar_panes_tmux(nome_sessao: str) -> list[dict]:
+    """Consulta os panes de uma sessao tmux em uma unica chamada (retorna [] se a sessao nao existir)."""
+    rc, stdout, _ = await _executar_comando(
         "tmux",
         "list-panes",
         "-t",
         nome_sessao,
         "-F",
-        "#{pane_dead}",
+        "#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_dead}\t#{pane_in_mode}",
     )
-    if rc_panes == 0 and stdout.strip():
-        estados = [linha.strip() for linha in stdout.splitlines() if linha.strip()]
-        if estados and all(estado == "1" for estado in estados):
-            return False
-    return True
+    if rc != 0 or not stdout.strip():
+        return []
+
+    panes: list[dict] = []
+    for linha in stdout.splitlines():
+        partes = linha.split("\t")
+        if len(partes) != 4:
+            continue
+        pane_id, cmd, dead, in_mode = partes
+        panes.append({
+            "id": pane_id,
+            "cmd": cmd,
+            "dead": dead == "1",
+            "in_mode": in_mode == "1",
+        })
+    return panes
+
+
+async def _sessao_tmux_viva(nome_sessao: str) -> bool:
+    panes = await _listar_panes_tmux(nome_sessao)
+    return any(not pane["dead"] for pane in panes)
+
+
+async def sessao_minecraft_viva() -> bool:
+    """Retorna True se a sessao tmux do Minecraft existir e tiver ao menos um pane vivo."""
+    return await _sessao_tmux_viva(SESSAO_TMUX)
+
+
+async def _estado_pane_tmux(nome_sessao: str) -> str:
+    panes = await _listar_panes_tmux(nome_sessao)
+    if not panes:
+        return "(sessao ausente)"
+    return " | ".join(
+        f"{p['id']} cmd={p['cmd']} dead={int(p['dead'])} mode={int(p['in_mode'])}"
+        for p in panes
+    )
 
 
 def _tela_playit_conectada(tela: str) -> bool:
@@ -259,11 +303,18 @@ async def parar_minecraft(timeout: int = TIMEOUT_PARAR_MC) -> tuple[str, str, in
 
     Retorna (resultado, erro, segundos), onde resultado e 'parado', 'falha_envio' ou 'timeout'.
     """
-    if not await processo_java_ativo():
+    pids = await listar_pids_java()
+    if not pids:
         return "parado", "", 0
 
+    if not await sessao_minecraft_viva():
+        pids_txt = ", ".join(str(pid) for pid, _ in pids)
+        erro = f"Processo Java detectado fora da sessao tmux '{SESSAO_TMUX}' (PIDs: {pids_txt})."
+        log(erro, "ERRO")
+        return "falha_envio", erro, 0
+
     log(f"Enviando comando 'stop' para a sessao tmux '{SESSAO_TMUX}'...")
-    sucesso, erro = await enviar_comando_console("stop")
+    sucesso, erro = await enviar_comando_console("stop", limpar_linha=True)
     if not sucesso:
         log(f"Falha ao enviar 'stop' no tmux: {erro}", "ERRO")
         return "falha_envio", erro, 0
@@ -274,8 +325,20 @@ async def parar_minecraft(timeout: int = TIMEOUT_PARAR_MC) -> tuple[str, str, in
             log(f"Servidor encerrado com seguranca (levou ~{segundo + 2}s).")
             return "parado", "", segundo + 2
 
-    log(f"Timeout: o processo Java ainda nao encerrou apos {timeout}s do comando 'stop'.", "ERRO")
-    return "timeout", f"O processo Java nao encerrou em {timeout}s.", timeout
+    pids_restantes = await listar_pids_java()
+    pids_txt = ", ".join(str(pid) for pid, _ in pids_restantes) or "nenhum"
+    estado_pane = await _estado_pane_tmux(SESSAO_TMUX)
+    ultimas_console = await ler_tela_minecraft(15)
+
+    log(
+        f"Timeout: o processo Java ainda nao encerrou apos {timeout}s do comando 'stop' "
+        f"(PIDs: {pids_txt}; pane: {estado_pane}).",
+        "ERRO",
+    )
+    if ultimas_console:
+        log(f"Ultimas linhas do console do Minecraft:\n{ultimas_console}", "ERRO")
+
+    return "timeout", f"O processo Java nao encerrou em {timeout}s (PIDs: {pids_txt}; pane: {estado_pane}).", timeout
 
 
 async def aguardar_minecraft_pronto(timeout: int = TIMEOUT_INICIAR_MC) -> tuple[str, int]:
@@ -301,7 +364,18 @@ async def aguardar_minecraft_pronto(timeout: int = TIMEOUT_INICIAR_MC) -> tuple[
     return "timeout", timeout
 
 
-async def enviar_comando_console(comando: str) -> tuple[bool, str]:
+async def enviar_comando_console(comando: str, limpar_linha: bool = False) -> tuple[bool, str]:
+    panes = await _listar_panes_tmux(SESSAO_TMUX)
+    if not any(not p["dead"] for p in panes):
+        return False, f"Sessao tmux '{SESSAO_TMUX}' nao existe ou esta com o pane encerrado."
+
+    if any(p["in_mode"] for p in panes):
+        log(f"Pane da sessao tmux '{SESSAO_TMUX}' estava em copy-mode; saindo antes de enviar comando.", "AVISO")
+        await _executar_comando("tmux", "send-keys", "-t", SESSAO_TMUX, "-X", "cancel")
+
+    if limpar_linha:
+        await _executar_comando("tmux", "send-keys", "-t", SESSAO_TMUX, "C-u")
+
     rc, _, stderr = await _executar_comando(
         "tmux",
         "send-keys",
