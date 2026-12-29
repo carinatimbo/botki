@@ -61,11 +61,11 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 - `/help`: Lista dinamicamente todos os comandos registrados na `CommandTree`, separando comandos públicos de comandos restritos a ADM.
 - `/status`: Verifica em tempo real se o processo Java (`paper.jar`) está ativo, se a porta `25565` está aceitando conexões TCP e se o túnel Playit está realmente conectado.
 - `/jogadores`: Envia `list` para o console do PaperMC via `tmux`, lê a resposta na tela do console e exibe os jogadores online no momento.
-- `/iniciar`: Sobe o túnel Playit (caso esteja desligado, validando a tela do `tmux` até confirmar que não travou) e inicia a sessão `minecraft` no `tmux`, aguardando a porta `25565` abrir antes de avisar os jogadores.
+- `/iniciar`: Protegido por `LOCK_CICLO_VIDA`. Tenta subir o túnel Playit (com `remain-on-exit on` temporário e limpeza de órfãos via `/proc`) e inicia a sessão `minecraft` no `tmux`, aguardando a porta `25565` abrir antes de avisar os jogadores. Mesmo se o Playit falhar, continua iniciando o PaperMC e informa a falha do Playit na resposta final.
 - `/whitelist`: Exibe os jogadores atualmente cadastrados no `whitelist.json`.
 
 ### Comandos Administrativos (Restritos a `CARGO_ADMIN_ID`)
-- `/parar`: Envia `stop` no console do PaperMC via `tmux send-keys` e aguarda o encerramento limpo do processo Java.
+- `/parar`: Envia `stop` no console do PaperMC via `tmux send-keys`, aguarda o encerramento limpo do processo Java e também encerra o túnel do Playit (`parar_playit()`). Se o Minecraft já estiver offline mas o Playit ainda estiver rodando, encerra o Playit.
 - `/add <nick>`: Se o servidor estiver online, envia `whitelist add <nick>` diretamente no console via `tmux`. Se estiver offline, edita o `whitelist.json` diretamente (buscando o UUID oficial na API da Mojang quando `online-mode=true`, ou gerando UUID offline v3 quando `online-mode=false`). Nicks Bedrock (com prefixo `.`) são aceitos na validação de caracteres.
 - `/remover <nick>`: Se o servidor estiver online, envia `whitelist remove <nick>` via `tmux`; se estiver offline, remove o jogador diretamente do `whitelist.json`.
 - `/kick <nick> [motivo]`: Expulsa um jogador conectado enviando `kick` no console do servidor (implementado em `comandos/servidor.py`).
@@ -76,7 +76,7 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 ### Backup Automático (opcional, `BACKUP_ATIVO=true`)
 - Agendado com `discord.ext.tasks.loop(time=...)` no horário `BACKUP_HORARIO` (fuso `BACKUP_FUSO`).
 - Se o servidor estiver online: contagem regressiva no chat (5 min, 1 min, 10s), parada segura e religamento ao final. Se estava offline, permanece offline.
-- Compacta `PASTA_SERVIDOR` em `.tar.gz` temporário (exclui `cache/`, `libraries/`, `versions/`, `logs/*.gz`, `*.tmp` e `session.lock`), envia com `rclone copy` e aplica retenção com `rclone delete --min-age` (apenas arquivos `backup-tribu-ki-*.tar.gz`).
+- Compacta `PASTA_SERVIDOR` em `.tar.gz` temporário (exclui `cache/`, `libraries/`, `versions/`, `logs/*.gz`, `*.tmp` e `session.lock`), envia com `rclone copy` e aplica retenção por quantidade mantendo os `BACKUP_RETENCAO_QUANTIDADE` arquivos mais recentes (`rclone lsf` + `rclone deletefile`, apenas arquivos `backup-tribu-ki-*.tar.gz`). Durante o backup, o Playit não é parado.
 - Todo o ciclo é limitado por `BACKUP_TIMEOUT_MINUTOS`; ao estourar, os subprocessos `tar`/`rclone` são encerrados, o temporário é apagado e o servidor é religado se estava online.
 
 ---
@@ -91,7 +91,7 @@ O bot, o servidor Minecraft e o túnel de rede rodam juntos em um smartphone And
 - `BACKUP_ATIVO` (opcional, padrão `false`): Liga o backup automático diário.
 - `BACKUP_HORARIO` (padrão `04:00`): Aceita `04:00`, `3:00`, `03:00AM`, `03:00 AM`, `11:30PM`, `4am`.
 - `BACKUP_FUSO` (padrão `America/Sao_Paulo`): Fuso do agendamento e dos horários do `backup.log`.
-- `BACKUP_TIMEOUT_MINUTOS` (padrão `60`), `BACKUP_RETENCAO_DIAS` (padrão `7`), `RCLONE_REMOTE` (padrão `gdrive`) e `BACKUP_DESTINO_DRIVE` (padrão `Backups-Minecraft`).
+- `BACKUP_TIMEOUT_MINUTOS` (padrão `60`), `BACKUP_RETENCAO_QUANTIDADE` (padrão `2`, com fallback legado para `BACKUP_RETENCAO_DIAS`), `RCLONE_REMOTE` (padrão `gdrive`) e `BACKUP_DESTINO_DRIVE` (padrão `Backups-Minecraft`).
 
 ---
 

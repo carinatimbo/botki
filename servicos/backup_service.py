@@ -8,7 +8,7 @@ from config import (
     ARQUIVO_LOG_BACKUP,
     BACKUP_DESTINO_DRIVE,
     BACKUP_FUSO,
-    BACKUP_RETENCAO_DIAS,
+    BACKUP_RETENCAO_QUANTIDADE,
     BACKUP_TIMEOUT_MINUTOS,
     PASTA_SERVIDOR,
     RCLONE_REMOTE,
@@ -178,13 +178,14 @@ async def _enviar_para_drive(caminho_arquivo: str) -> None:
 
 async def _aplicar_retencao() -> None:
     destino = f"{RCLONE_REMOTE}:{BACKUP_DESTINO_DRIVE}"
-    _registrar(f"Removendo backups com mais de {BACKUP_RETENCAO_DIAS} dias em '{destino}'...")
+    _registrar(
+        f"Aplicando retencao em '{destino}' (manter os {BACKUP_RETENCAO_QUANTIDADE} backups mais recentes)..."
+    )
 
-    rc, _, stderr = await _executar_comando(
+    rc, stdout, stderr = await _executar_comando(
         "rclone",
-        "delete",
-        "--min-age",
-        f"{BACKUP_RETENCAO_DIAS}d",
+        "lsf",
+        "--files-only",
         "--include",
         f"{PREFIXO_ARQUIVO}*.tar.gz",
         destino,
@@ -192,9 +193,34 @@ async def _aplicar_retencao() -> None:
     )
     if rc != 0:
         # O backup novo ja esta no Drive; falha na limpeza nao invalida o backup
-        _registrar(f"Falha ao aplicar retencao (rclone codigo {rc}): {_resumir_erro(stderr)}", "AVISO")
-    else:
-        _registrar("Retencao aplicada com sucesso.")
+        _registrar(f"Falha ao listar backups para retencao (rclone codigo {rc}): {_resumir_erro(stderr)}", "AVISO")
+        return
+
+    arquivos = sorted(linha.strip() for linha in stdout.splitlines() if linha.strip())
+    if len(arquivos) <= BACKUP_RETENCAO_QUANTIDADE:
+        _registrar(
+            f"Retencao concluida: {len(arquivos)} backup(s) no Drive (limite: {BACKUP_RETENCAO_QUANTIDADE})."
+        )
+        return
+
+    para_apagar = arquivos[:-BACKUP_RETENCAO_QUANTIDADE]
+    apagados = 0
+    for nome in para_apagar:
+        caminho_remoto = f"{destino}{nome}" if destino.endswith(":") else f"{destino.rstrip('/')}/{nome}"
+        rc_del, _, stderr_del = await _executar_comando("rclone", "deletefile", caminho_remoto, timeout=None)
+        if rc_del != 0:
+            _registrar(
+                f"Falha ao remover backup antigo '{nome}' (rclone codigo {rc_del}): {_resumir_erro(stderr_del)}",
+                "AVISO",
+            )
+        else:
+            apagados += 1
+            _registrar(f"Backup antigo removido do Drive: {nome}")
+
+    _registrar(
+        f"Retencao concluida: {apagados}/{len(para_apagar)} backup(s) antigo(s) removido(s); "
+        f"mantidos os {BACKUP_RETENCAO_QUANTIDADE} mais recentes."
+    )
 
 
 async def _fluxo_backup(estado: dict) -> None:

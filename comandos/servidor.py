@@ -1,7 +1,7 @@
 import asyncio
 import discord
 from discord import app_commands
-from config import SESSAO_TMUX, log
+from config import MSG_CONTATO_ADMIN, SESSAO_TMUX, log
 from comandos.comum import comando_adm, responder_erro_admin, validar_nick_ou_responder
 from servicos.backup_service import backup_em_andamento
 from servicos.sistema import (
@@ -12,7 +12,9 @@ from servicos.sistema import (
     iniciar_sessao_minecraft,
     listar_jogadores_online,
     parar_minecraft,
+    parar_playit,
     playit_ativo,
+    playit_em_execucao,
     processo_java_ativo,
     servidor_pronto_para_entrar,
 )
@@ -91,34 +93,43 @@ def registrar_comandos_servidor(tree: app_commands.CommandTree):
 
             sucesso_playit, _ = await iniciar_playit()
             if not sucesso_playit:
-                await responder_erro_admin(
-                    interaction,
-                    "Não consegui ligar o túnel do Playit pro pessoal de fora entrar =(.",
-                )
-                return
+                log("Falha ao iniciar o Playit; prosseguindo com a inicializacao do Minecraft.", "AVISO")
 
             sucesso_mc, _ = await iniciar_sessao_minecraft()
             if not sucesso_mc:
-                await responder_erro_admin(interaction, "Não foi possível iniciar o servidor.")
+                aviso_extra = " (O Playit também deu falha.)" if not sucesso_playit else ""
+                await responder_erro_admin(interaction, f"Não foi possível iniciar o servidor.{aviso_extra}")
                 return
 
             resultado, tempo_total = await aguardar_minecraft_pronto()
 
             if resultado == "caiu":
+                aviso_extra = " (O Playit também deu falha.)" if not sucesso_playit else ""
                 await responder_erro_admin(
                     interaction,
-                    "O servidor fechou sozinho quando tava abrindo, não sei porque =(.",
+                    f"O servidor fechou sozinho quando tava abrindo, não sei porque =(.{aviso_extra}",
                 )
             elif resultado == "pronto":
-                await interaction.followup.send(
-                    f"Servidor **ONLINE** e pronto para jogar, divirta-se =D! (Iniciado em ~{tempo_total}s)"
-                )
+                if sucesso_playit:
+                    await interaction.followup.send(
+                        f"Servidor **ONLINE** e pronto para jogar, divirta-se =D! (Iniciado em ~{tempo_total}s)"
+                    )
+                else:
+                    await interaction.followup.send(
+                        f"Servidor do Minecraft **ONLINE** (~{tempo_total}s), mas o **Playit deu falha** ao subir =(. "
+                        f"Tenta `/iniciar` de novo pro túnel ou {MSG_CONTATO_ADMIN}"
+                    )
             else:
+                aviso_playit = (
+                    f" Além disso, o **Playit deu falha** ({MSG_CONTATO_ADMIN})"
+                    if not sucesso_playit
+                    else ""
+                )
                 await interaction.followup.send(
-                    "O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ver se deu certo."
+                    f"O servidor iniciou, mas está demorando muito para abrir. Espera um pouquim e use `/status` pra ver se deu certo.{aviso_playit}"
                 )
 
-    @tree.command(name="parar", description="Desliga o servidor do Minecraft")
+    @tree.command(name="parar", description="Desliga o servidor do Minecraft e o túnel do Playit")
     @comando_adm
     async def parar(interaction: discord.Interaction):
         log(f"Comando /parar solicitado por {interaction.user}")
@@ -128,18 +139,46 @@ def registrar_comandos_servidor(tree: app_commands.CommandTree):
             return
 
         async with LOCK_CICLO_VIDA:
-            if not await processo_java_ativo():
-                log("Tentativa de parada ignorada: servidor ja esta offline.")
-                await interaction.response.send_message("O servidor já tá desligado!")
+            mc_ativo, playit_rodando = await asyncio.gather(
+                processo_java_ativo(),
+                playit_em_execucao(),
+            )
+
+            if not mc_ativo and not playit_rodando:
+                log("Tentativa de parada ignorada: servidor e Playit ja estao offline.")
+                await interaction.response.send_message("O servidor e o Playit já estão desligados!")
+                return
+
+            if not mc_ativo and playit_rodando:
+                log("Minecraft ja estava offline; encerrando apenas o Playit.")
+                await interaction.response.send_message(
+                    "O Minecraft já estava desligado, mas vou encerrar o **Playit** agora..."
+                )
+                if await parar_playit():
+                    await interaction.followup.send("Prontinho! O **Playit tá OFFLINE** também =D")
+                else:
+                    await responder_erro_admin(
+                        interaction,
+                        "Tentei encerrar o Playit mas algum processo ainda ficou aberto =(.",
+                    )
                 return
 
             await interaction.response.send_message(
-                "Salvando o mundo e desligando o servidor... Espera um pouquim pra garantir que fechou direitinho."
+                "Salvando o mundo e desligando o servidor e o Playit... Espera um pouquim pra garantir que fechou direitinho."
             )
 
             resultado, _, _ = await parar_minecraft()
             if resultado == "parado":
-                await interaction.followup.send("Servidor **OFFLINE**! Mundo salvo e tudo desligado com segurança =D")
+                playit_ok = await parar_playit() if playit_rodando else True
+                if playit_ok:
+                    await interaction.followup.send(
+                        "Servidor e Playit **OFFLINE**! Mundo salvo e tudo desligado com segurança =D"
+                    )
+                else:
+                    await responder_erro_admin(
+                        interaction,
+                        "Servidor **OFFLINE** (mundo salvo!), mas não consegui encerrar o Playit completamente =(.",
+                    )
             elif resultado == "timeout":
                 await interaction.followup.send(
                     "Mandei o comando pra desligar, mas ele tá demorando mais que o normal pra fechar. Dá uma olhada com `/status` daqui a pouco."

@@ -104,15 +104,21 @@ if _horario_backup is None:
     _horario_backup = (4, 0)
 BACKUP_HORARIO = dt_time(hour=_horario_backup[0], minute=_horario_backup[1], tzinfo=BACKUP_FUSO)
 BACKUP_TIMEOUT_MINUTOS = _ler_int_env("BACKUP_TIMEOUT_MINUTOS", padrao=60, erros=_ERROS_BACKUP) or 60
-BACKUP_RETENCAO_DIAS = _ler_int_env("BACKUP_RETENCAO_DIAS", padrao=7, erros=_ERROS_BACKUP) or 7
+_retencao_qtd = _ler_int_env("BACKUP_RETENCAO_QUANTIDADE", padrao=None, erros=_ERROS_BACKUP)
+_retencao_dias_legado = _ler_int_env("BACKUP_RETENCAO_DIAS", padrao=None, erros=_ERROS_BACKUP)
+BACKUP_RETENCAO_QUANTIDADE = (
+    _retencao_qtd
+    if _retencao_qtd is not None
+    else (_retencao_dias_legado if _retencao_dias_legado is not None else 2)
+)
 RCLONE_REMOTE = (os.getenv("RCLONE_REMOTE") or "gdrive").strip().rstrip(":") or "gdrive"
 BACKUP_DESTINO_DRIVE = (os.getenv("BACKUP_DESTINO_DRIVE") or "Backups-Minecraft").strip() or "Backups-Minecraft"
 if BACKUP_TIMEOUT_MINUTOS <= 0:
     _ERROS_BACKUP.append("Variavel BACKUP_TIMEOUT_MINUTOS deve ser maior que zero.")
     BACKUP_TIMEOUT_MINUTOS = 60
-if BACKUP_RETENCAO_DIAS <= 0:
-    _ERROS_BACKUP.append("Variavel BACKUP_RETENCAO_DIAS deve ser maior que zero.")
-    BACKUP_RETENCAO_DIAS = 7
+if BACKUP_RETENCAO_QUANTIDADE <= 0:
+    _ERROS_BACKUP.append("Variavel BACKUP_RETENCAO_QUANTIDADE deve ser maior que zero.")
+    BACKUP_RETENCAO_QUANTIDADE = 2
 
 _REGEX_NICK_ASCII = re.compile(r"^\.?[A-Za-z0-9_]{1,16}$")
 

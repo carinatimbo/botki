@@ -127,4 +127,4 @@ As evidências do celular confirmaram que **não foi a `1.4.1` que introduziu o 
 | `config.py` e `servicos/backup_service.py` | `BACKUP_RETENCAO_QUANTIDADE` e `_aplicar_retencao()` | Trocar retenção por dias para retenção dos últimos `N` arquivos (`rclone lsf` + `rclone deletefile`), com fallback para `BACKUP_RETENCAO_DIAS`. |
 | `README.md` | Comando de atualização no Termux | Proteger `tmux kill-session -t botki` com `|| true` e atualizar referência da retenção por quantidade. |
 
-> Nenhuma alteração foi feita no código ainda — documento consolidado aguardando aprovação para implementação.
+> Correções e melhorias aplicadas em `servicos/sistema.py`, `comandos/servidor.py`, `config.py`, `servicos/backup_service.py`, `.env.example`, `README.md` e `docs/contexto_do_projeto_botki.md`.

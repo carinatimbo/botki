@@ -60,7 +60,7 @@ botki/
 * **`/saudacao`** / **`/bombot`** — Interações rápidas com o bot.
 
 ### Exclusivos para ADMs (restritos por cargo)
-* **`/parar`** — Salva o mundo (`stop`) e desliga o servidor com segurança.
+* **`/parar`** — Salva o mundo (`stop`) e desliga o servidor e o túnel do Playit com segurança.
 * **`/add <nick>`** — Adiciona um jogador (Java ou Bedrock) na whitelist.
 * **`/remover <nick>`** — Remove um jogador da whitelist.
 * **`/kick <nick> [motivo]`** — Expulsa um jogador que esteja online no momento.
@@ -148,7 +148,7 @@ O comando já inicia o bot em segundo plano e abre o console ao vivo.
    BACKUP_FUSO=America/Sao_Paulo
    RCLONE_REMOTE=gdrive
    BACKUP_DESTINO_DRIVE=Backups-Minecraft
-   BACKUP_RETENCAO_DIAS=7
+   BACKUP_RETENCAO_QUANTIDADE=2
    BACKUP_TIMEOUT_MINUTOS=60
    ```
 5. Reinicie o bot. No log de inicialização deve aparecer `Backup automatico agendado diariamente para 04:00`.
@@ -171,5 +171,5 @@ O comando já inicia o bot em segundo plano e abre o console ao vivo.
   ```
 * **Atualizar o bot quando houver novidades no Git:**
   ```bash
-  cd ~/botki && tmux kill-session -t botki && git pull && ./start.sh
+  cd ~/botki && (tmux kill-session -t botki 2>/dev/null || true) && git pull && bash ./start.sh
   ```
