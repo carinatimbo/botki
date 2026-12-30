@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import signal
 from config import (
     COMANDO_PLAYIT,
     PASTA_SERVIDOR,
@@ -20,10 +21,25 @@ _SINAIS_ERRO_PLAYIT = (
     "playitd error:",
     "command not found",
     "shutdown complete",
-    "claim",
-    "failed to",
+    "claim your agent",
+    "playit.gg/claim",
     "secret key invalid",
 )
+
+_SINAIS_CONFIG_ERRO_PLAYIT = (
+    "command not found",
+    "claim your agent",
+    "playit.gg/claim",
+    "secret key invalid",
+)
+
+_IGNORAR_COMM_PLAYIT = {
+    "tmux", "bash", "sh", "dash", "zsh",
+    "python", "python3", "grep", "pgrep",
+    "nano", "cat", "sed", "awk", "tail", "head", "less", "more", "vi", "vim",
+}
+
+_NOMES_BINARIO_PLAYIT = ("playit", "playitd")
 
 _SINAIS_ONLINE_PLAYIT = (
     "tunnels loaded",
@@ -158,17 +174,21 @@ async def _listar_panes_tmux(nome_sessao: str) -> list[dict]:
         "-t",
         nome_sessao,
         "-F",
-        "#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_dead}\t#{pane_in_mode}",
+        "#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_dead}|#{pane_in_mode}",
     )
     if rc != 0 or not stdout.strip():
         return []
 
     panes: list[dict] = []
     for linha in stdout.splitlines():
-        partes = linha.split("\t")
-        if len(partes) != 4:
+        primeiro = linha.split("|", 1)
+        if len(primeiro) != 2:
             continue
-        pane_id, cmd, dead, in_mode = partes
+        pane_id, resto = primeiro
+        ultimos = resto.rsplit("|", 2)
+        if len(ultimos) != 3:
+            continue
+        cmd, dead, in_mode = ultimos
         panes.append({
             "id": pane_id,
             "cmd": cmd,
@@ -179,7 +199,13 @@ async def _listar_panes_tmux(nome_sessao: str) -> list[dict]:
 
 
 async def _sessao_tmux_viva(nome_sessao: str) -> bool:
+    rc_has, _, _ = await _executar_comando("tmux", "has-session", "-t", nome_sessao)
+    if rc_has != 0:
+        return False
+
     panes = await _listar_panes_tmux(nome_sessao)
+    if not panes:
+        return True
     return any(not pane["dead"] for pane in panes)
 
 
@@ -196,6 +222,75 @@ async def _estado_pane_tmux(nome_sessao: str) -> str:
         f"{p['id']} cmd={p['cmd']} dead={int(p['dead'])} mode={int(p['in_mode'])}"
         for p in panes
     )
+
+
+def _ler_proc(pid: int) -> tuple[str, list[str]]:
+    try:
+        with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="replace") as f:
+            comm = f.read().strip()
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+        args = [a.decode("utf-8", errors="replace") for a in raw.split(b"\x00") if a]
+        return comm, args
+    except OSError:
+        return "", []
+
+
+def _ler_stat_proc(pid: int) -> tuple[str, int]:
+    """Retorna (estado, ppid) a partir de /proc/<pid>/stat."""
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+            after = f.read().rsplit(")", 1)[1].split()
+        return after[0], int(after[1])
+    except (OSError, IndexError, ValueError):
+        return "", 0
+
+
+def _pid_vivo(pid: int) -> bool:
+    estado, _ = _ler_stat_proc(pid)
+    return bool(estado) and estado != "Z"
+
+
+def _eh_proot_do_playit(pid: int) -> bool:
+    if pid <= 1 or pid == os.getpid() or not _pid_vivo(pid):
+        return False
+    comm, args = _ler_proc(pid)
+    return "proot" in comm.lower() and "playit" in " ".join(args).lower()
+
+
+def _listar_pids_playit() -> list[int]:
+    """Lista PIDs vivos (nao zumbis) dos binarios playit/playitd via /proc."""
+    meu_pid = os.getpid()
+    encontrados: list[int] = []
+    try:
+        nomes = os.listdir("/proc")
+    except OSError:
+        return encontrados
+
+    for nome in nomes:
+        if not nome.isdigit():
+            continue
+        pid = int(nome)
+        if pid == meu_pid or not _pid_vivo(pid):
+            continue
+
+        comm, args = _ler_proc(pid)
+        if (
+            not comm
+            or comm.startswith("tmux:")
+            or comm.startswith("python3.")
+            or comm in _IGNORAR_COMM_PLAYIT
+        ):
+            continue
+
+        arg0 = args[0] if args else ""
+        if (
+            comm in _NOMES_BINARIO_PLAYIT
+            or arg0 in _NOMES_BINARIO_PLAYIT
+            or arg0.endswith(("/playit", "/playitd"))
+        ):
+            encontrados.append(pid)
+    return encontrados
 
 
 def _tela_playit_conectada(tela: str) -> bool:
@@ -215,9 +310,15 @@ def _tem_erro_config_playit(tela: str) -> bool:
     for linha in tela.lower().splitlines():
         if "claim_instructions" in linha:
             continue
-        if any(erro in linha for erro in ("command not found", "claim", "secret key invalid")):
+        if any(erro in linha for erro in _SINAIS_CONFIG_ERRO_PLAYIT):
             return True
     return False
+
+
+async def playit_em_execucao() -> bool:
+    """Retorna True se houver sessao tmux 'playit' aberta ou processo playit/playitd vivo."""
+    rc_has, _, _ = await _executar_comando("tmux", "has-session", "-t", SESSAO_PLAYIT)
+    return rc_has == 0 or bool(_listar_pids_playit())
 
 
 async def playit_ativo() -> bool:
@@ -228,27 +329,96 @@ async def playit_ativo() -> bool:
     return _tela_playit_conectada(tela)
 
 
+async def parar_playit(timeout: float = 8.0) -> bool:
+    """Encerra o Playit de forma limpa (C-c -> SIGTERM -> SIGKILL -> kill-session) sem deixar proot orfao."""
+    if await _sessao_tmux_viva(SESSAO_PLAYIT):
+        await _executar_comando("tmux", "send-keys", "-t", SESSAO_PLAYIT, "C-c")
+        passos = max(1, int(timeout / 0.5))
+        for _ in range(passos):
+            await asyncio.sleep(0.5)
+            if not await _sessao_tmux_viva(SESSAO_PLAYIT) and not _listar_pids_playit():
+                break
+
+    restantes = _listar_pids_playit()
+    if restantes:
+        alvos: set[int] = set(restantes)
+        for pid in restantes:
+            _, ppid = _ler_stat_proc(pid)
+            if _eh_proot_do_playit(ppid):
+                alvos.add(ppid)
+
+        log(f"Encerrando processo(s) Playit/proot restante(s): {sorted(alvos)}", "AVISO")
+        for pid in alvos:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+        for _ in range(6):
+            await asyncio.sleep(0.5)
+            if not any(_pid_vivo(pid) for pid in alvos):
+                break
+
+        sobreviventes = [pid for pid in alvos if _pid_vivo(pid)]
+        if sobreviventes:
+            log(f"Forcando SIGKILL em processo(s) Playit/proot: {sorted(sobreviventes)}", "AVISO")
+            for pid in sobreviventes:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            await asyncio.sleep(0.2)
+
+    rc_has, _, _ = await _executar_comando("tmux", "has-session", "-t", SESSAO_PLAYIT)
+    if rc_has == 0:
+        await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
+
+    return not await playit_em_execucao()
+
+
 async def iniciar_playit() -> tuple[bool, str]:
     if await playit_ativo():
         return True, ""
 
-    # Limpa eventual sessao antiga travada ou morta antes de subir uma nova
-    await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
+    # Limpa eventual sessao antiga travada ou processos proot/playit orfaos antes de subir uma nova
+    await parar_playit()
 
     log(f"Playit nao detectado. Abrindo sessao tmux '{SESSAO_PLAYIT}'...")
-    # Executa sem redirecionar stdout (> arquivo) para preservar o TTY interativo exigido pelo Playit
+    # Usa remain-on-exit temporariamente para capturar a tela real se o Playit sair nos primeiros segundos
     rc, _, stderr = await _executar_comando(
         "tmux",
         "new-session",
         "-d",
         "-s",
         SESSAO_PLAYIT,
-        COMANDO_PLAYIT,
+        "sleep 30",
     )
-
     if rc != 0:
         erro_playit = stderr.strip() or "Erro ao criar sessao tmux do Playit."
         log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
+        return False, erro_playit
+
+    await _executar_comando(
+        "tmux",
+        "set-window-option",
+        "-t",
+        SESSAO_PLAYIT,
+        "remain-on-exit",
+        "on",
+    )
+    # Executa sem redirecionar stdout (> arquivo) para preservar o TTY interativo exigido pelo Playit
+    rc, _, stderr = await _executar_comando(
+        "tmux",
+        "respawn-pane",
+        "-k",
+        "-t",
+        SESSAO_PLAYIT,
+        COMANDO_PLAYIT,
+    )
+    if rc != 0:
+        erro_playit = stderr.strip() or "Erro ao executar comando do Playit."
+        log(f"Falha ao iniciar o Playit: {erro_playit}", "ERRO")
+        await parar_playit()
         return False, erro_playit
 
     # Aguarda ate TIMEOUT_PLAYIT para o proot-distro/playit conectar o tunel (com saida antecipada)
@@ -259,23 +429,34 @@ async def iniciar_playit() -> tuple[bool, str]:
     for _ in range(tentativas):
         await asyncio.sleep(intervalo)
 
-        if not await _sessao_tmux_viva(SESSAO_PLAYIT):
-            log("A sessao tmux do Playit encerrou logo apos iniciar.", "ERRO")
+        panes = await _listar_panes_tmux(SESSAO_PLAYIT)
+        if not panes or all(p["dead"] for p in panes):
+            ultima_tela = await ler_tela_playit(80)
+            log(f"A sessao tmux do Playit encerrou logo apos iniciar. Tela:\n{ultima_tela}", "ERRO")
+            await parar_playit()
             return False, "A sessao do Playit fechou sozinha."
 
         ultima_tela = await ler_tela_playit(80)
 
         if _tem_erro_config_playit(ultima_tela):
             log(f"Playit reportou erro de configuracao. Encerrando sessao. Tela:\n{ultima_tela}", "ERRO")
-            await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
+            await parar_playit()
             return False, "Playit encontrou erro de autenticacao ou comando."
 
-        if await playit_ativo():
+        if _tela_playit_conectada(ultima_tela):
+            await _executar_comando(
+                "tmux",
+                "set-window-option",
+                "-t",
+                SESSAO_PLAYIT,
+                "remain-on-exit",
+                "off",
+            )
             log("Playit iniciado e tunel conectado com sucesso.")
             return True, ""
 
     log(f"Playit nao confirmou conexao do tunel em {TIMEOUT_PLAYIT}s. Encerrando sessao presa. Tela:\n{ultima_tela}", "ERRO")
-    await _executar_comando("tmux", "kill-session", "-t", SESSAO_PLAYIT)
+    await parar_playit()
     return False, "O Playit iniciou, mas nao confirmou a conexao do tunel a tempo."
 
 
